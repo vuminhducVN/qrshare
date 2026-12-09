@@ -1,0 +1,8 @@
+target/
+QRShare.exe
+site/QRShare.exe
+mau/
+server/wrangler.jsonc
+server/.wrangler/
+node_modules/
+.cargo/

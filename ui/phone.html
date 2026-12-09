@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<meta name="theme-color" content="#ffffff">
+<title>QR Share · __PC__</title>
+<style>
+:root{--soft:#f5f5f7;--text:#1d1d1f;--muted:#86868b;--acc:#0071e3;--ok:#1f9d55;--bad:#d70015}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:#fff;color:var(--text);font:15px -apple-system,"Segoe UI",Roboto,system-ui;padding:22px 16px 40px;max-width:560px;margin:0 auto}
+h1{font-size:24px;margin:0}.sub{color:var(--muted);font-size:13px;margin-top:2px}
+h2{font-size:13px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:26px 0 8px}
+.row{display:flex;align-items:center;gap:12px;background:var(--soft);border-radius:12px;padding:12px 14px;margin-bottom:8px}
+.ic{width:34px;height:34px;border-radius:8px;background:#fff;display:flex;align-items:center;justify-content:center;font-size:10.5px;font-weight:700;color:var(--acc);flex:none}
+.nm{flex:1;min-width:0}.nm div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.nm small{color:var(--muted);font-size:12.5px}
+.dl{color:var(--acc);font-weight:600;text-decoration:none;padding:6px 4px}
+.empty{color:var(--muted);font-size:14px;padding:14px 4px}
+.big{display:block;width:100%;background:var(--acc);color:#fff;border:0;padding:16px;border-radius:14px;font:inherit;font-weight:600;font-size:16px;text-align:center}
+.big:active{opacity:.85}
+input[type=file]{display:none}
+.bar{height:5px;background:#e5e5ea;border-radius:4px;margin-top:7px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .25s}
+.ok small{color:var(--ok)}.bad small{color:var(--bad)}
+.note{color:var(--muted);font-size:12.5px;text-align:center;margin-top:10px}
+</style></head><body>
+<h1>QR Share</h1>
+<div class="sub"><span data-t="from"></span> __PC__</div>
+
+<h2 data-t="upH"></h2>
+<label class="big" for="f" data-t="upBtn"></label>
+<input id="f" type="file" multiple>
+<div id="sending" style="margin-top:10px"></div>
+
+<h2 data-t="dlH"></h2>
+<div id="list"><div class="empty" data-t="loading"></div></div>
+
+<script>
+const I18N = {
+  vi: { from: 'từ', upH: 'Gửi lên máy tính', upBtn: '＋ Chọn file gửi lên máy tính', dlH: 'Tải về điện thoại', loading: 'Đang tải…',
+        none: 'Máy tính chưa chọn file nào để gửi.', folder: 'Thư mục', dl: 'Tải', lost: 'Mất kết nối với máy tính. Đang thử lại…',
+        net: 'Mất kết nối', timeout: 'Quá thời gian', retrying: 'Đang thử lại…', waiting: 'Đang chờ…', done: 'Đã gửi xong', err: 'Lỗi: ' },
+  en: { from: 'from', upH: 'Send to computer', upBtn: '＋ Choose files to send', dlH: 'Download to phone', loading: 'Loading…',
+        none: 'The computer has not shared any files yet.', folder: 'Folder', dl: 'Get', lost: 'Lost connection to the computer. Retrying…',
+        net: 'Connection lost', timeout: 'Timed out', retrying: 'Retrying…', waiting: 'Waiting…', done: 'Sent', err: 'Error: ' },
+};
+const lang = (/^vi/i.test(navigator.language || '') || /Asia\/(Ho_Chi_Minh|Saigon)/.test(Intl.DateTimeFormat().resolvedOptions().timeZone || '')) ? 'vi' : 'en';
+const T = k => I18N[lang][k];
+document.documentElement.lang = lang;
+document.querySelectorAll('[data-t]').forEach(e => e.textContent = T(e.dataset.t));
+const $ = id => document.getElementById(id);
+const CH = 16 * 1024 * 1024, PAR = 3;
+function fmt(n){ if(n < 1024) return n + ' B'; const u = ['KB','MB','GB','TB']; let i = -1; do { n /= 1024; i++ } while(n >= 1024 && i < 3); return n.toFixed(n < 10 ? 1 : 0).replace('.', lang === 'vi' ? ',' : '.') + ' ' + u[i]; }
+function ext(n){ const m = n.match(/\.([a-z0-9]{1,4})$/i); return m ? m[1].toUpperCase() : 'FILE'; }
+function mk(tag, cls, txt){ const e = document.createElement(tag); if(cls) e.className = cls; if(txt != null) e.textContent = txt; return e; }
+
+let lastList = '';
+async function load(){
+  try {
+    const r = await fetch('api/list', {cache: 'no-store'});
+    if(!r.ok) throw 0;
+    const d = await r.json(); const key = JSON.stringify(d.items);
+    if(key === lastList) return; lastList = key;
+    const L = $('list'); L.innerHTML = '';
+    if(!d.items.length){ L.append(mk('div', 'empty', T('none'))); return; }
+    d.items.forEach(i => {
+      const r = mk('div', 'row'); const nm = mk('div', 'nm');
+      nm.append(mk('div', '', i.name), mk('small', '', i.dir ? T('folder') + ' · ' + (i.size ? fmt(i.size) : '') : fmt(i.size)));
+      const a = mk('a', 'dl', T('dl')); a.href = 'f/' + i.id + '/' + encodeURIComponent(i.name); a.setAttribute('download', i.name);
+      r.append(mk('div', 'ic', i.dir ? 'ZIP' : ext(i.name)), nm, a); L.append(r);
+    });
+  } catch(e) {
+    lastList = ''; $('list').innerHTML = '<div class="empty">' + T('lost') + '</div>';
+  }
+}
+
+function rid(){ return Array.from(crypto.getRandomValues(new Uint8Array(12)), b => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join(''); }
+
+function sendChunk(f, id, i, onProg){
+  const start = i * CH, end = Math.min(f.size, start + CH);
+  return new Promise((res, rej) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', 'up?u=' + id + '&o=' + start + '&t=' + f.size, true);
+    x.setRequestHeader('X-Name', encodeURIComponent(f.name));
+    x.upload.onprogress = e => onProg(e.loaded);
+    x.onload = () => x.status === 200 ? res() : rej(new Error(x.responseText || ('HTTP ' + x.status)));
+    x.onerror = () => rej(new Error(T('net')));
+    x.ontimeout = () => rej(new Error(T('timeout')));
+    x.timeout = 10 * 60 * 1000;
+    x.send(f.slice(start, end));
+  });
+}
+
+async function uploadOne(f, ui){
+  const id = rid(), n = Math.max(1, Math.ceil(f.size / CH)), prog = new Array(n).fill(0);
+  const t0 = Date.now(); let next = 0;
+  const show = () => {
+    const done = prog.reduce((a, b) => a + b, 0), pct = f.size ? done / f.size * 100 : 100;
+    const sp = done / Math.max(1, (Date.now() - t0) / 1000);
+    ui.bar.style.width = pct + '%'; ui.sub.textContent = fmt(done) + ' / ' + fmt(f.size) + ' · ' + fmt(sp) + '/s';
+  };
+  async function worker(){
+    while(next < n){
+      const i = next++;
+      for(let tryN = 0; ; tryN++){
+        try { await sendChunk(f, id, i, l => { prog[i] = l; show(); }); prog[i] = Math.min(CH, f.size - i * CH); show(); break; }
+        catch(e){ prog[i] = 0; if(tryN >= 5) throw e; ui.sub.textContent = T('retrying'); await new Promise(r => setTimeout(r, 1500 * (tryN + 1))); }
+      }
+    }
+  }
+  await Promise.all(Array.from({length: Math.min(PAR, n)}, worker));
+}
+
+let queue = [], running = false, wake = null;
+async function run(){
+  if(running) return; running = true;
+  try { if(navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch(e) {}
+  while(queue.length){
+    const {f, ui} = queue.shift();
+    try { await uploadOne(f, ui); ui.row.classList.add('ok'); ui.sub.textContent = fmt(f.size) + ' · ' + T('done'); ui.bar.parentNode.remove(); }
+    catch(e){ ui.row.classList.add('bad'); ui.sub.textContent = T('err') + e.message; }
+  }
+  try { wake && wake.release(); } catch(e) {} wake = null;
+  running = false;
+}
+$('f').onchange = e => {
+  for(const f of e.target.files){
+    const row = mk('div', 'row'), nm = mk('div', 'nm'), sub = mk('small', '', T('waiting')), b = mk('div', 'bar'), bar = mk('i');
+    b.append(bar); nm.append(mk('div', '', f.name), sub, b); row.append(mk('div', 'ic', ext(f.name)), nm);
+    $('sending').prepend(row); queue.push({f, ui: {row, sub, bar}});
+  }
+  e.target.value = ''; run();
+};
+window.addEventListener('beforeunload', e => { if(running){ e.preventDefault(); e.returnValue = ''; } });
+load(); setInterval(load, 3000);
+</script>
+</body></html>

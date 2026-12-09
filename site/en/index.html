@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QR Share — Move files between phone and PC with one QR code</title>
+<meta name="description" content="Move files between your phone and PC with a QR code. No cable, nothing to install on the phone. Works on the same Wi-Fi or from anywhere. Free for Windows.">
+<meta property="og:title" content="QR Share — Scan and send files">
+<meta property="og:description" content="Move files phone ↔ PC with one QR code. Free for Windows.">
+<link rel="icon" href="/favicon.ico">
+<link rel="alternate" hreflang="vi" href="https://qrshare.site/">
+<link rel="alternate" hreflang="en" href="https://qrshare.site/en/">
+<style>
+:root{--text:#1d1d1f;--muted:#6e6e73;--soft:#f5f5f7;--acc:#0071e3}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:#fff;color:var(--text);font:16px -apple-system,"Segoe UI",Roboto,system-ui;line-height:1.5}
+a{color:inherit}
+.wrap{max-width:1120px;margin:0 auto;padding:0 28px}
+nav{display:flex;align-items:center;gap:26px;height:68px;font-size:14.5px}
+nav .logo{display:flex;align-items:center;gap:9px;font-weight:700;font-size:18px;margin-right:auto;text-decoration:none}
+nav .logo img{width:28px;height:28px}
+nav a.l{text-decoration:none;color:var(--muted)}nav a.l:hover{color:var(--text)}
+.hero{display:grid;grid-template-columns:1.05fr .95fr;gap:48px;align-items:center;padding:48px 0 72px}
+h1{font-size:52px;line-height:1.08;margin:0 0 18px;letter-spacing:-.025em}
+.sub{color:var(--muted);font-size:19px;margin:0 0 30px;max-width:520px}
+.btn{display:inline-flex;align-items:center;gap:10px;background:var(--acc);color:#fff;text-decoration:none;font-weight:600;padding:15px 28px;border-radius:14px;font-size:17px}
+.btn:hover{background:#0068d1}
+.meta{color:#86868b;font-size:13.5px;margin-top:12px}
+.shot{background:var(--soft);border-radius:22px;padding:26px;display:flex;gap:20px;align-items:center}
+.qrbox{width:170px;height:170px;background:#fff;border-radius:14px;padding:12px;flex:none;box-shadow:0 0 0 1px #ececf0}
+.qrbox svg{width:100%;height:100%;display:block}
+.files{flex:1;min-width:0}
+.f{display:flex;align-items:center;gap:10px;background:#fff;border-radius:12px;padding:11px 12px;margin-bottom:8px;font-size:14px}
+.f .ic{width:30px;height:30px;border-radius:8px;background:var(--soft);color:var(--acc);font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none}
+.f .n{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.f small{color:#86868b}
+.bar{height:4px;background:#e5e5ea;border-radius:4px;margin-top:5px}.bar i{display:block;height:100%;width:62%;background:var(--acc);border-radius:4px}
+.feat{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;padding-bottom:80px}
+.feat div{background:var(--soft);border-radius:18px;padding:22px}
+.feat b{display:block;font-size:17px;margin-bottom:6px}.feat span{color:var(--muted);font-size:14.5px}
+h2{font-size:34px;letter-spacing:-.02em;margin:0 0 26px;text-align:center}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;padding-bottom:80px}
+.steps div{border:1px solid #ececf0;border-radius:18px;padding:24px}
+.steps .k{width:34px;height:34px;border-radius:50%;background:var(--acc);color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;margin-bottom:12px}
+.steps b{display:block;margin-bottom:4px}.steps span{color:var(--muted);font-size:14.5px}
+.faq{max-width:760px;margin:0 auto;padding-bottom:80px}
+details{border-bottom:1px solid #ececf0;padding:16px 4px}summary{font-weight:600;cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}
+summary::after{content:'+';float:right;color:#86868b}details[open] summary::after{content:'–'}
+details p{color:var(--muted);margin:10px 0 0}
+.cta{background:var(--soft);border-radius:26px;text-align:center;padding:50px 20px;margin-bottom:60px}
+.cta h2{margin-bottom:10px}.cta p{color:var(--muted);margin:0 0 24px}
+footer{color:#86868b;font-size:13px;text-align:center;padding:0 0 40px}
+@media (max-width:860px){
+  h1{font-size:36px}.hero{grid-template-columns:1fr;padding:24px 0 50px}
+  .feat{grid-template-columns:1fr 1fr}.steps{grid-template-columns:1fr}
+  nav a.l{display:none}.shot{flex-direction:column}.files{width:100%}
+}
+</style></head><body>
+<div class="wrap">
+  <nav><a class="logo" href="/"><img src="/favicon.ico" alt="">QR Share</a><a class="l" href="#features">Features</a><a class="l" href="#how">How it works</a><a class="l" href="#faq">FAQ</a><a class="l" href="/" onclick="localStorage.setItem('lang','vi')">Tiếng Việt</a></nav>
+
+  <section class="hero">
+    <div>
+      <h1>Move files between your phone and PC with one QR code</h1>
+      <p class="sub">No cable, nothing to install on the phone. Same Wi-Fi or miles away, any file size.</p>
+      <a class="btn" href="/QRShare.exe" download>⬇ Download for Windows</a>
+      <div class="meta">Free · 1.7 MB · Windows 10/11 · No install needed</div>
+    </div>
+    <div class="shot">
+      <div class="qrbox"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 25 25" class="segno"><path class="qrline" stroke="#1d1d1f" d="M0 0.5h7m1 0h1m1 0h1m1 0h2m2 0h1m1 0h7m-25 1h1m5 0h1m2 0h3m3 0h2m1 0h1m5 0h1m-25 1h1m1 0h3m1 0h1m2 0h1m1 0h1m2 0h1m3 0h1m1 0h3m1 0h1m-25 1h1m1 0h3m1 0h1m2 0h1m2 0h5m1 0h1m1 0h3m1 0h1m-25 1h1m1 0h3m1 0h1m1 0h2m2 0h1m1 0h1m1 0h1m1 0h1m1 0h3m1 0h1m-25 1h1m5 0h1m1 0h5m1 0h2m2 0h1m5 0h1m-25 1h7m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h7m-15 1h2m4 0h1m-16 1h7m1 0h1m2 0h3m4 0h2m3 0h1m-25 1h1m2 0h2m3 0h1m8 0h1m1 0h1m3 0h1m-23 1h2m2 0h6m1 0h1m1 0h3m1 0h2m1 0h1m1 0h2m-25 1h2m2 0h2m1 0h2m2 0h2m1 0h3m7 0h1m-24 1h1m1 0h2m1 0h1m1 0h2m2 0h1m2 0h1m1 0h4m1 0h3m-25 1h2m1 0h2m6 0h1m4 0h2m1 0h1m1 0h1m1 0h1m-24 1h1m1 0h1m1 0h1m1 0h1m2 0h4m2 0h1m2 0h4m1 0h2m-25 1h1m1 0h1m2 0h1m3 0h5m3 0h1m1 0h2m3 0h1m-25 1h1m5 0h4m4 0h7m1 0h1m-15 1h2m1 0h2m3 0h1m3 0h2m-22 1h7m1 0h2m1 0h1m1 0h2m1 0h1m1 0h1m1 0h1m1 0h3m-25 1h1m5 0h1m1 0h2m1 0h1m4 0h1m3 0h2m2 0h1m-25 1h1m1 0h3m1 0h1m1 0h2m1 0h3m1 0h6m1 0h3m-25 1h1m1 0h3m1 0h1m1 0h1m1 0h1m2 0h1m3 0h2m1 0h5m-25 1h1m1 0h3m1 0h1m1 0h5m1 0h2m5 0h2m1 0h1m-25 1h1m5 0h1m1 0h4m2 0h3m2 0h3m2 0h1m-25 1h7m2 0h1m3 0h1m4 0h7"/></svg>
+</div>
+      <div class="files">
+        <div class="f"><span class="ic">MP4</span><span class="n">video_live.mp4<br><small>1.2 GB</small></span></div>
+        <div class="f"><span class="ic">ZIP</span><span class="n">anh_cuoi.zip<br><small>340 MB</small></span></div>
+        <div class="f"><span class="ic">HEIC</span><span class="n">IMG_2031.HEIC<div class="bar"><i></i></div></span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="feat" id="features">
+    <div><b>Same Wi-Fi</b><span>As fast as a cable. Files stay on your home network, never touching the Internet.</span></div>
+    <div><b>From anywhere</b><span>Your own link like <i>xxxxxx.qrshare.site</i>. Works on 4G or from another place.</span></div>
+    <div><b>Both ways</b><span>PC to phone and phone to PC.</span></div>
+    <div><b>No limits</b><span>Whole folders, multi-GB files. Drops are retried automatically.</span></div>
+  </section>
+
+  <h2 id="how">Three steps</h2>
+  <section class="steps">
+    <div><span class="k">1</span><b>Open QR Share on your PC</b><span>Drag in the files or folders you want to share.</span></div>
+    <div><span class="k">2</span><b>Scan with your phone</b><span>Use the normal camera, iPhone or Android.</span></div>
+    <div><span class="k">3</span><b>Download or upload</b><span>Right in the phone browser. Uploads land in Downloads\QR Share.</span></div>
+  </section>
+
+  <h2 id="faq">FAQ</h2>
+  <section class="faq">
+    <details><summary>Do I need an app on my phone?</summary><p>No. Just scan the QR code; everything runs in the browser.</p></details>
+    <details><summary>What if the phone is not on the same Wi-Fi?</summary><p>Press “Anywhere” in the app. Your PC gets its own link on qrshare.site that works over 4G too. Speed depends on your PC’s internet.</p></details>
+    <details><summary>Can other people see my files?</summary><p>Every link has a secret code; only someone with your QR code can open it. Press “New link” and the old one stops working. Files stay on your PC and are never stored on a server.</p></details>
+    <details><summary>Windows says “Windows protected your PC”?</summary><p>The app is new and not yet widely downloaded. Click “More info” → “Run anyway”. On first launch, allow the firewall prompt so phones on your Wi-Fi can connect.</p></details>
+  </section>
+
+  <section class="cta"><h2>Try it free</h2><p>One small file. Open it and go.</p><a class="btn" href="/QRShare.exe" download>⬇ Download QR Share for Windows</a></section>
+  <footer>© 2026 QR Share · qrshare.site · <a href="https://github.com/vuminhducVN/qrshare">GitHub</a></footer>
+</div>
+</body></html>

@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="vi"><head><meta charset="utf-8"><title>QR Share</title>
+<style>
+:root{--bg:#fff;--soft:#f5f5f7;--seg:#e8e8ed;--line:#d2d2d7;--text:#1d1d1f;--muted:#86868b;--acc:#0071e3;--ok:#1f9d55}
+*{box-sizing:border-box}html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:14px "Segoe UI Variable Text","Segoe UI",system-ui;display:flex;flex-direction:column;user-select:none;overflow:hidden}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+.top{display:flex;align-items:center;gap:12px;padding:12px 18px;background:var(--soft);border-bottom:1px solid #ececf0}
+.logo{font-weight:700;font-size:15px}
+.seg{display:flex;background:var(--seg);border-radius:9px;padding:3px}
+.seg button{padding:6px 16px;border-radius:7px;font-weight:500;font-size:13px}
+.seg button.on{background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.seg.lang button{padding:5px 10px;font-size:12px}
+.cli{margin-left:auto;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px}
+.cli i{width:7px;height:7px;border-radius:50%;background:#c7c7cc}.cli.on i{background:var(--ok)}
+.main{flex:1;display:grid;grid-template-columns:260px 1fr;gap:22px;padding:20px 22px;min-height:0}
+.left{display:flex;flex-direction:column;align-items:center}
+.qr{width:240px;height:240px;border-radius:14px;background:var(--soft);display:flex;align-items:center;justify-content:center;text-align:center;color:var(--muted);font-size:13px;padding:16px;overflow:hidden}
+.qr.has{background:#fff;padding:10px;box-shadow:0 0 0 1px #ececf0}
+.qr svg{width:100%;height:100%;display:block}
+.sw{display:flex;width:240px;margin-top:12px;background:#f2f2f7;border-radius:9px;padding:3px;font-size:13px}
+.sw button{flex:1;padding:7px;border-radius:7px}
+.sw button.on{background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.12);font-weight:600}
+.url{font-size:11.5px;color:var(--muted);margin-top:10px;word-break:break-all;text-align:center;max-width:240px;user-select:text;min-height:30px}
+.lb{display:flex;gap:8px;margin-top:8px;width:240px}
+.btn{flex:1;padding:8px 10px;border-radius:8px;background:var(--soft);font-size:13px;font-weight:500}
+.btn:hover{background:#ebebf0}.btn.pri{background:var(--acc);color:#fff}.btn.pri:hover{background:#0068d1}
+.hint{font-size:12px;color:var(--muted);margin-top:12px;text-align:center;max-width:240px;line-height:1.45}
+.spin{width:22px;height:22px;border:2.5px solid #d2d2d7;border-top-color:var(--acc);border-radius:50%;animation:sp .8s linear infinite;margin:0 auto 10px}
+@keyframes sp{to{transform:rotate(360deg)}}
+.right{display:flex;flex-direction:column;min-height:0}
+.drop{border:1.5px dashed #c7c7cc;border-radius:12px;padding:22px;text-align:center;color:var(--muted);cursor:pointer;transition:.15s}
+.drop b{display:block;color:var(--text);font-size:15px;font-weight:600;margin-bottom:3px}
+.drop:hover,.drop.hl{border-color:var(--acc);background:#f0f6ff;color:var(--acc)}
+.acts{display:flex;gap:8px;margin:10px 0 8px}.acts .btn{flex:none}.acts .sp{flex:1}
+.list{flex:1;overflow:auto;padding-right:2px}
+.row{display:flex;align-items:center;gap:10px;background:var(--soft);border-radius:10px;padding:10px 12px;margin-bottom:6px}
+.row .ic{width:30px;height:30px;border-radius:7px;background:#fff;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:var(--acc);flex:none}
+.row .nm{flex:1;min-width:0}.row .nm div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .nm small{color:var(--muted);font-size:12px}
+.row .x{color:var(--muted);padding:4px 8px;border-radius:6px}.row .x:hover{background:#e5e5ea;color:var(--text)}
+.bar{height:4px;background:#e5e5ea;border-radius:4px;margin-top:6px;overflow:hidden}.bar i{display:block;height:100%;background:var(--acc);border-radius:4px;transition:width .3s}
+.empty{color:var(--muted);text-align:center;padding:30px 10px;font-size:13px}
+.rhead{display:flex;align-items:center;gap:8px;background:var(--soft);border-radius:10px;padding:10px 12px;margin-bottom:10px}
+.rhead .p{flex:1;min-width:0;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left}
+.rhead .btn{flex:none;background:#fff}
+.toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#1d1d1f;color:#fff;padding:8px 16px;border-radius:99px;font-size:13px;opacity:0;transition:.2s;pointer-events:none}
+.toast.on{opacity:1}
+[hidden]{display:none!important}
+</style></head><body>
+<div class="top">
+  <div class="logo">QR Share</div>
+  <div class="seg"><button id="tSend" class="on" data-t="send"></button><button id="tRecv"></button></div>
+  <div class="cli" id="cli"><i></i><span></span></div>
+  <div class="seg lang"><button id="lVi">VI</button><button id="lEn">EN</button></div>
+</div>
+<div class="main">
+  <div class="left">
+    <div class="qr" id="qr"></div>
+    <div class="sw"><button id="mLan" class="on" data-t="lan"></button><button id="mNet" data-t="net"></button></div>
+    <div class="url" id="url"></div>
+    <div class="lb"><button class="btn pri" id="copy" data-t="copy"></button><button class="btn" id="newl" data-t="newLink"></button></div>
+    <div class="hint" id="hint"></div>
+  </div>
+  <div class="right">
+    <section id="vSend" class="right" style="flex:1">
+      <div class="drop" id="drop"><b data-t="dropB"></b><span data-t="dropS"></span></div>
+      <div class="acts"><button class="btn" id="pickDir" data-t="pickDir"></button><span class="sp"></span><button class="btn" id="clear" data-t="clearAll"></button></div>
+      <div class="list" id="items"></div>
+    </section>
+    <section id="vRecv" class="right" style="flex:1" hidden>
+      <div class="rhead"><span class="p" id="rdir"></span><button class="btn" id="openR" data-t="openDir"></button><button class="btn" id="chR" data-t="changeDir"></button></div>
+      <div class="acts" style="margin-top:0"><span class="sp"></span><button class="btn" id="clrU" data-t="clearList"></button></div>
+      <div class="list" id="ups"></div>
+    </section>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+const I18N = {
+  vi: {
+    send: 'Gửi đi', recv: 'Nhận về', lan: 'Cùng Wi-Fi', net: 'Ngoài mạng', copy: 'Copy link', newLink: 'Đổi link',
+    dropB: 'Thả file hoặc thư mục vào đây', dropS: 'hoặc bấm để chọn file', pickDir: '＋ Chọn thư mục', clearAll: 'Xoá hết',
+    openDir: 'Mở thư mục', changeDir: 'Đổi nơi lưu', clearList: 'Xoá danh sách', open: 'Mở', remove: 'Bỏ khỏi danh sách',
+    hintLan: 'Quét mã bằng camera điện thoại. Trên điện thoại có thể tải file về và gửi file lên máy này.',
+    hintNet: 'Điện thoại dùng 4G hoặc ở nơi khác vẫn quét được. Chậm hơn cùng Wi-Fi.',
+    noLan: 'Máy chưa kết nối Wi-Fi / mạng LAN.<br><br>Chuyển sang <b>Ngoài mạng</b>.',
+    dl: 'Đang tải bộ kết nối<br>(chỉ lần đầu, ~30MB)…', starting: 'Đang tạo link ngoài mạng…', netOn: 'Bật link ngoài mạng', retry: 'Thử lại',
+    err_dl_fail: 'Không tải được bộ kết nối Cloudflare. Kiểm tra mạng rồi bấm Thử lại.',
+    err_save_fail: 'Không lưu được bộ kết nối.', err_run_fail: 'Không chạy được bộ kết nối.',
+    err_lost: 'Không giữ được link ngoài mạng. Kiểm tra mạng rồi bấm Thử lại.',
+    clients: n => n ? n + ' máy đang kết nối' : 'Chưa có máy nào kết nối',
+    noItems: 'Chưa có file nào. Thêm file để điện thoại tải về.', counting: 'Đang tính…', folderZip: 'thư mục, tải về dạng .zip',
+    noUps: 'Chưa nhận file nào.<br>Trên điện thoại bấm “Gửi file lên máy tính”.', received: 'đã nhận',
+    got: n => 'Đã nhận: ' + n, copied: 'Đã copy link', changed: 'Đã đổi link. Link cũ không dùng được nữa.',
+  },
+  en: {
+    send: 'Send', recv: 'Receive', lan: 'Same Wi-Fi', net: 'Anywhere', copy: 'Copy link', newLink: 'New link',
+    dropB: 'Drop files or folders here', dropS: 'or click to choose files', pickDir: '＋ Choose folder', clearAll: 'Clear all',
+    openDir: 'Open folder', changeDir: 'Change', clearList: 'Clear list', open: 'Open', remove: 'Remove from list',
+    hintLan: 'Scan with your phone camera. On the phone you can download files and send files to this computer.',
+    hintNet: 'Works even if the phone is on 4G or somewhere else. Slower than same Wi-Fi.',
+    noLan: 'This computer is not on Wi-Fi / LAN.<br><br>Switch to <b>Anywhere</b>.',
+    dl: 'Downloading connector<br>(first time only, ~30MB)…', starting: 'Creating your public link…', netOn: 'Turn on public link', retry: 'Retry',
+    err_dl_fail: 'Could not download the Cloudflare connector. Check your internet and press Retry.',
+    err_save_fail: 'Could not save the connector.', err_run_fail: 'Could not start the connector.',
+    err_lost: 'The public link dropped. Check your internet and press Retry.',
+    clients: n => n ? n + (n > 1 ? ' devices connected' : ' device connected') : 'No device connected',
+    noItems: 'No files yet. Add files for your phone to download.', counting: 'Counting…', folderZip: 'folder, downloads as .zip',
+    noUps: 'Nothing received yet.<br>On the phone, tap “Send files to computer”.', received: 'received',
+    got: n => 'Received: ' + n, copied: 'Link copied', changed: 'New link created. The old link no longer works.',
+  },
+};
+let lang = localStorage.getItem('lang') || ((/^vi/i.test(navigator.language || '') || /Asia\/(Ho_Chi_Minh|Saigon)/.test(Intl.DateTimeFormat().resolvedOptions().timeZone || '')) ? 'vi' : 'en');
+const T = k => I18N[lang][k];
+const $ = id => document.getElementById(id);
+let mode = 'lan', S = null, curUrl = '';
+const post = p => fetch(p, {method: 'POST'}).then(refresh);
+function setLang(l, save){
+  lang = l; if(save) localStorage.setItem('lang', l); document.documentElement.lang = l;
+  $('lVi').classList.toggle('on', l === 'vi'); $('lEn').classList.toggle('on', l === 'en');
+  document.querySelectorAll('[data-t]').forEach(e => e.textContent = T(e.dataset.t));
+  fetch('lang?v=' + l, {method: 'POST'});
+  $('qr')._h = null; render();
+}
+function fmt(n){ if(n < 1024) return n + ' B'; const u = ['KB','MB','GB','TB']; let i = -1; do { n /= 1024; i++ } while(n >= 1024 && i < 3); const s = n.toFixed(n < 10 ? 1 : 0); return (lang === 'vi' ? s.replace('.', ',') : s) + ' ' + u[i]; }
+function ext(n, dir){ if(dir) return 'DIR'; const m = n.match(/\.([a-z0-9]{1,4})$/i); return m ? m[1].toUpperCase() : 'FILE'; }
+function toast(t){ const e = $('toast'); e.textContent = t; e.classList.add('on'); clearTimeout(e._t); e._t = setTimeout(() => e.classList.remove('on'), 1600); }
+function dragHL(on){ $('drop').classList.toggle('hl', on); }
+function showSend(){ setTab('send'); }
+function setTab(t){ $('tSend').classList.toggle('on', t === 'send'); $('tRecv').classList.toggle('on', t === 'recv'); $('vSend').hidden = t !== 'send'; $('vRecv').hidden = t !== 'recv'; }
+function setMode(m){
+  mode = m; $('mLan').classList.toggle('on', m === 'lan'); $('mNet').classList.toggle('on', m === 'net');
+  if(m === 'net' && S && (S.tun === 'off' || S.tun === 'err')) post('tunnel?on=1'); else render();
+}
+function row(icon, name, sub, extra){
+  const r = document.createElement('div'); r.className = 'row';
+  const ic = document.createElement('div'); ic.className = 'ic'; ic.textContent = icon;
+  const nm = document.createElement('div'); nm.className = 'nm';
+  const a = document.createElement('div'); a.textContent = name; const s = document.createElement('small'); s.textContent = sub;
+  nm.append(a, s); r.append(ic, nm); if(extra) extra(r, nm); return r;
+}
+function renderQR(){
+  const q = $('qr');
+  let html = '', url = '', hint = T('hintLan');
+  if(mode === 'lan'){
+    if(S.lan){ html = S.lanQr; url = S.lan; } else html = T('noLan');
+  } else {
+    hint = T('hintNet');
+    if(S.tun === 'on'){ html = S.netQr; url = S.net; }
+    else if(S.tun === 'dl') html = '<div><div class="spin"></div>' + T('dl') + '</div>';
+    else if(S.tun === 'starting') html = '<div><div class="spin"></div>' + T('starting') + '</div>';
+    else if(S.tun === 'err') html = '<div>' + (T('err_' + S.tunMsg) || T('err_lost')) + '<br><br><button class="btn pri" onclick="post(\'tunnel?on=1\')">' + T('retry') + '</button></div>';
+    else html = '<div><button class="btn pri" onclick="post(\'tunnel?on=1\')">' + T('netOn') + '</button></div>';
+  }
+  if(q._h !== html){ q.innerHTML = html; q._h = html; }
+  q.classList.toggle('has', !!url); $('url').textContent = url; $('hint').textContent = hint; curUrl = url;
+  $('copy').disabled = !url; $('copy').style.opacity = url ? 1 : .5;
+}
+function render(){
+  if(!S) return;
+  renderQR();
+  const c = $('cli'); c.classList.toggle('on', S.clients > 0); c.querySelector('span').textContent = T('clients')(S.clients);
+  const it = $('items'); it.innerHTML = '';
+  if(!S.items.length) it.innerHTML = '<div class="empty">' + T('noItems') + '</div>';
+  S.items.forEach(i => it.append(row(ext(i.name, i.dir), i.name, i.dir ? (i.size ? fmt(i.size) : T('counting')) + ' · ' + T('folderZip') : fmt(i.size), r => {
+    const x = document.createElement('button'); x.className = 'x'; x.textContent = '✕'; x.title = T('remove');
+    x.onclick = () => post('remove?id=' + i.id); r.append(x);
+  })));
+  $('rdir').textContent = S.recvDir; $('rdir').title = S.recvDir;
+  const up = $('ups'); up.innerHTML = '';
+  if(!S.ups.length) up.innerHTML = '<div class="empty">' + T('noUps') + '</div>';
+  S.ups.forEach(u => up.append(row(ext(u.name), u.name, u.done ? fmt(u.total) + ' · ' + T('received') : fmt(u.got) + ' / ' + fmt(u.total), (r, nm) => {
+    if(!u.done){ const b = document.createElement('div'); b.className = 'bar'; b.innerHTML = '<i style="width:' + (u.total ? u.got / u.total * 100 : 0) + '%"></i>'; nm.append(b); }
+    else { const o = document.createElement('button'); o.className = 'x'; o.textContent = T('open'); o.onclick = () => post('open?id=' + u.id); r.append(o); }
+  })));
+  const n = S.ups.filter(u => !u.done).length;
+  $('tRecv').textContent = n ? T('recv') + ' (' + n + ')' : T('recv');
+}
+let busy = false;
+async function refresh(){
+  if(busy) return; busy = true;
+  try { const r = await fetch('state', {cache: 'no-store'}); const prev = S; S = await r.json();
+    if(prev){ const was = new Set(prev.ups.filter(u => u.done).map(u => u.id)); const nw = S.ups.filter(u => u.done && !was.has(u.id)); if(nw.length) toast(T('got')(nw[0].name)); }
+    render(); } catch(e) {}
+  busy = false;
+}
+$('tSend').onclick = () => setTab('send'); $('tRecv').onclick = () => setTab('recv');
+$('mLan').onclick = () => setMode('lan'); $('mNet').onclick = () => setMode('net');
+$('lVi').onclick = () => setLang('vi', true); $('lEn').onclick = () => setLang('en', true);
+$('drop').onclick = () => post('pick?kind=files'); $('pickDir').onclick = () => post('pick?kind=dir');
+$('clear').onclick = () => post('clear'); $('clrU').onclick = () => post('clearups');
+$('openR').onclick = () => post('open'); $('chR').onclick = () => post('pick?kind=recv');
+$('newl').onclick = () => post('newlink').then(() => toast(T('changed')));
+$('copy').onclick = async () => { if(!curUrl) return; try { await navigator.clipboard.writeText(curUrl) } catch(e) { const t = document.createElement('textarea'); t.value = curUrl; document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); } toast(T('copied')); };
+document.addEventListener('contextmenu', e => e.preventDefault());
+document.addEventListener('keydown', e => { if(e.key === 'F5' || (e.ctrlKey && e.key.toLowerCase() === 'r')) e.preventDefault(); });
+setLang(lang); refresh(); setInterval(refresh, 800);
+</script>
+</body></html>

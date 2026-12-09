@@ -1,0 +1,12 @@
+{
+  "name": "qrshare",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "account_id": "YOUR_ACCOUNT_ID",
+  "routes": [{ "pattern": "YOUR_DOMAIN", "custom_domain": true }],
+  "assets": { "directory": "../site", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+  "d1_databases": [{ "binding": "DB", "database_name": "qrshare", "database_id": "YOUR_D1_ID" }],
+  "triggers": { "crons": ["17 3 * * *"] },
+  "vars": { "ACCOUNT_ID": "YOUR_ACCOUNT_ID", "ZONE": "YOUR_DOMAIN", "MAX_TUNNELS": "900", "REG_PER_IP_DAY": "5" }
+  // secrets: CF_API_TOKEN (Tunnel Edit + DNS Edit on YOUR_DOMAIN), ZONE_ID
+}

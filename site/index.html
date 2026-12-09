@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QR Share — Chuyển file điện thoại ↔ máy tính bằng 1 mã QR</title>
+<meta name="description" content="Chuyển file giữa điện thoại và máy tính bằng mã QR. Không dây cáp, không cài app trên điện thoại. Cùng Wi-Fi hay ngoài mạng đều được. Miễn phí cho Windows.">
+<meta property="og:title" content="QR Share — Quét là gửi file">
+<meta property="og:description" content="Chuyển file điện thoại ↔ máy tính bằng 1 mã QR. Miễn phí cho Windows.">
+<link rel="icon" href="/favicon.ico">
+<link rel="alternate" hreflang="vi" href="https://qrshare.site/">
+<link rel="alternate" hreflang="en" href="https://qrshare.site/en/">
+<script>(function(){try{if(localStorage.getItem('lang'))return;var vn=/^vi/i.test(navigator.language||'')||/Asia\/(Ho_Chi_Minh|Saigon)/.test(Intl.DateTimeFormat().resolvedOptions().timeZone||'');if(!vn)location.replace('/en/')}catch(e){}})()</script>
+<style>
+:root{--text:#1d1d1f;--muted:#6e6e73;--soft:#f5f5f7;--acc:#0071e3}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:#fff;color:var(--text);font:16px -apple-system,"Segoe UI",Roboto,system-ui;line-height:1.5}
+a{color:inherit}
+.wrap{max-width:1120px;margin:0 auto;padding:0 28px}
+nav{display:flex;align-items:center;gap:26px;height:68px;font-size:14.5px}
+nav .logo{display:flex;align-items:center;gap:9px;font-weight:700;font-size:18px;margin-right:auto;text-decoration:none}
+nav .logo img{width:28px;height:28px}
+nav a.l{text-decoration:none;color:var(--muted)}nav a.l:hover{color:var(--text)}
+.hero{display:grid;grid-template-columns:1.05fr .95fr;gap:48px;align-items:center;padding:48px 0 72px}
+h1{font-size:52px;line-height:1.08;margin:0 0 18px;letter-spacing:-.025em}
+.sub{color:var(--muted);font-size:19px;margin:0 0 30px;max-width:520px}
+.btn{display:inline-flex;align-items:center;gap:10px;background:var(--acc);color:#fff;text-decoration:none;font-weight:600;padding:15px 28px;border-radius:14px;font-size:17px}
+.btn:hover{background:#0068d1}
+.meta{color:#86868b;font-size:13.5px;margin-top:12px}
+.shot{background:var(--soft);border-radius:22px;padding:26px;display:flex;gap:20px;align-items:center}
+.qrbox{width:170px;height:170px;background:#fff;border-radius:14px;padding:12px;flex:none;box-shadow:0 0 0 1px #ececf0}
+.qrbox svg{width:100%;height:100%;display:block}
+.files{flex:1;min-width:0}
+.f{display:flex;align-items:center;gap:10px;background:#fff;border-radius:12px;padding:11px 12px;margin-bottom:8px;font-size:14px}
+.f .ic{width:30px;height:30px;border-radius:8px;background:var(--soft);color:var(--acc);font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none}
+.f .n{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.f small{color:#86868b}
+.bar{height:4px;background:#e5e5ea;border-radius:4px;margin-top:5px}.bar i{display:block;height:100%;width:62%;background:var(--acc);border-radius:4px}
+.feat{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;padding-bottom:80px}
+.feat div{background:var(--soft);border-radius:18px;padding:22px}
+.feat b{display:block;font-size:17px;margin-bottom:6px}.feat span{color:var(--muted);font-size:14.5px}
+h2{font-size:34px;letter-spacing:-.02em;margin:0 0 26px;text-align:center}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;padding-bottom:80px}
+.steps div{border:1px solid #ececf0;border-radius:18px;padding:24px}
+.steps .k{width:34px;height:34px;border-radius:50%;background:var(--acc);color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;margin-bottom:12px}
+.steps b{display:block;margin-bottom:4px}.steps span{color:var(--muted);font-size:14.5px}
+.faq{max-width:760px;margin:0 auto;padding-bottom:80px}
+details{border-bottom:1px solid #ececf0;padding:16px 4px}summary{font-weight:600;cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}
+summary::after{content:'+';float:right;color:#86868b}details[open] summary::after{content:'–'}
+details p{color:var(--muted);margin:10px 0 0}
+.cta{background:var(--soft);border-radius:26px;text-align:center;padding:50px 20px;margin-bottom:60px}
+.cta h2{margin-bottom:10px}.cta p{color:var(--muted);margin:0 0 24px}
+footer{color:#86868b;font-size:13px;text-align:center;padding:0 0 40px}
+@media (max-width:860px){
+  h1{font-size:36px}.hero{grid-template-columns:1fr;padding:24px 0 50px}
+  .feat{grid-template-columns:1fr 1fr}.steps{grid-template-columns:1fr}
+  nav a.l{display:none}.shot{flex-direction:column}.files{width:100%}
+}
+</style></head><body>
+<div class="wrap">
+  <nav><a class="logo" href="/"><img src="/favicon.ico" alt="">QR Share</a><a class="l" href="#tinh-nang">Tính năng</a><a class="l" href="#cach-dung">Cách dùng</a><a class="l" href="#hoi-dap">Hỏi đáp</a><a class="l" href="/en/" onclick="localStorage.setItem('lang','en')">English</a></nav>
+
+  <section class="hero">
+    <div>
+      <h1>Chuyển file giữa điện thoại và máy tính bằng 1 mã QR</h1>
+      <p class="sub">Không dây cáp, không cài gì trên điện thoại. Cùng Wi-Fi hay ở xa đều gửi được, file to mấy cũng được.</p>
+      <a class="btn" href="/QRShare.exe" download>⬇ Tải cho Windows</a>
+      <div class="meta">Miễn phí · 1,7 MB · Windows 10/11 · Không cần cài đặt</div>
+    </div>
+    <div class="shot">
+      <div class="qrbox"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 25 25" class="segno"><path class="qrline" stroke="#1d1d1f" d="M0 0.5h7m1 0h1m1 0h1m1 0h2m2 0h1m1 0h7m-25 1h1m5 0h1m2 0h3m3 0h2m1 0h1m5 0h1m-25 1h1m1 0h3m1 0h1m2 0h1m1 0h1m2 0h1m3 0h1m1 0h3m1 0h1m-25 1h1m1 0h3m1 0h1m2 0h1m2 0h5m1 0h1m1 0h3m1 0h1m-25 1h1m1 0h3m1 0h1m1 0h2m2 0h1m1 0h1m1 0h1m1 0h1m1 0h3m1 0h1m-25 1h1m5 0h1m1 0h5m1 0h2m2 0h1m5 0h1m-25 1h7m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h7m-15 1h2m4 0h1m-16 1h7m1 0h1m2 0h3m4 0h2m3 0h1m-25 1h1m2 0h2m3 0h1m8 0h1m1 0h1m3 0h1m-23 1h2m2 0h6m1 0h1m1 0h3m1 0h2m1 0h1m1 0h2m-25 1h2m2 0h2m1 0h2m2 0h2m1 0h3m7 0h1m-24 1h1m1 0h2m1 0h1m1 0h2m2 0h1m2 0h1m1 0h4m1 0h3m-25 1h2m1 0h2m6 0h1m4 0h2m1 0h1m1 0h1m1 0h1m-24 1h1m1 0h1m1 0h1m1 0h1m2 0h4m2 0h1m2 0h4m1 0h2m-25 1h1m1 0h1m2 0h1m3 0h5m3 0h1m1 0h2m3 0h1m-25 1h1m5 0h4m4 0h7m1 0h1m-15 1h2m1 0h2m3 0h1m3 0h2m-22 1h7m1 0h2m1 0h1m1 0h2m1 0h1m1 0h1m1 0h1m1 0h3m-25 1h1m5 0h1m1 0h2m1 0h1m4 0h1m3 0h2m2 0h1m-25 1h1m1 0h3m1 0h1m1 0h2m1 0h3m1 0h6m1 0h3m-25 1h1m1 0h3m1 0h1m1 0h1m1 0h1m2 0h1m3 0h2m1 0h5m-25 1h1m1 0h3m1 0h1m1 0h5m1 0h2m5 0h2m1 0h1m-25 1h1m5 0h1m1 0h4m2 0h3m2 0h3m2 0h1m-25 1h7m2 0h1m3 0h1m4 0h7"/></svg>
+</div>
+      <div class="files">
+        <div class="f"><span class="ic">MP4</span><span class="n">video_live.mp4<br><small>1,2 GB</small></span></div>
+        <div class="f"><span class="ic">ZIP</span><span class="n">anh_cuoi.zip<br><small>340 MB</small></span></div>
+        <div class="f"><span class="ic">HEIC</span><span class="n">IMG_2031.HEIC<div class="bar"><i></i></div></span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="feat" id="tinh-nang">
+    <div><b>Cùng Wi-Fi</b><span>Nhanh như cắm dây. File đi thẳng trong mạng nhà, không ra Internet.</span></div>
+    <div><b>Ngoài mạng</b><span>Link riêng dạng <i>xxxxxx.qrshare.site</i>. Điện thoại dùng 4G hay ở nơi khác vẫn vào được.</span></div>
+    <div><b>Hai chiều</b><span>Máy tính gửi sang điện thoại, điện thoại gửi lên máy tính.</span></div>
+    <div><b>Không giới hạn</b><span>Gửi cả thư mục, file vài GB. Rớt mạng giữa chừng tự gửi lại.</span></div>
+  </section>
+
+  <h2 id="cach-dung">Dùng trong 3 bước</h2>
+  <section class="steps">
+    <div><span class="k">1</span><b>Mở QR Share trên máy tính</b><span>Kéo thả file hoặc thư mục muốn gửi vào cửa sổ.</span></div>
+    <div><span class="k">2</span><b>Quét mã bằng điện thoại</b><span>Dùng camera thường, iPhone hay Android đều được.</span></div>
+    <div><span class="k">3</span><b>Tải về hoặc gửi lên</b><span>Ngay trên trình duyệt điện thoại. File gửi lên nằm trong Downloads\QR Share.</span></div>
+  </section>
+
+  <h2 id="hoi-dap">Hỏi đáp</h2>
+  <section class="faq">
+    <details><summary>Có phải cài app trên điện thoại không?</summary><p>Không. Điện thoại chỉ cần quét mã QR, mọi thứ chạy trên trình duyệt.</p></details>
+    <details><summary>Điện thoại không cùng Wi-Fi với máy tính thì sao?</summary><p>Bấm “Ngoài mạng” trong app. Máy tính sẽ có link riêng trên qrshare.site, điện thoại dùng 4G vẫn quét được. Tốc độ phụ thuộc mạng của máy tính.</p></details>
+    <details><summary>Người khác có xem được file của tôi không?</summary><p>Mỗi link có mã bí mật riêng, chỉ ai có mã QR mới vào được. Bấm “Đổi link” là link cũ hết dùng được. File chỉ nằm trên máy của bạn, không lưu trên máy chủ.</p></details>
+    <details><summary>Windows báo “đã bảo vệ máy tính của bạn”?</summary><p>App mới nên chưa có nhiều lượt tải. Bấm “Thông tin thêm” → “Vẫn chạy”. Lần đầu mở, nếu Windows hỏi tường lửa hãy bấm “Cho phép” để điện thoại cùng Wi-Fi kết nối được.</p></details>
+  </section>
+
+  <section class="cta"><h2>Thử ngay, miễn phí</h2><p>Một file duy nhất, mở là dùng.</p><a class="btn" href="/QRShare.exe" download>⬇ Tải QR Share cho Windows</a></section>
+  <footer>© 2026 QR Share · qrshare.site · <a href="https://github.com/vuminhducVN/qrshare">GitHub</a></footer>
+</div>
+</body></html>

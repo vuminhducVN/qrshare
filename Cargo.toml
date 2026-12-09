@@ -1,0 +1,27 @@
+[package]
+name = "qrshare"
+version = "1.0.0"
+edition = "2021"
+
+[dependencies]
+tao = "0.38"
+wry = "0.58"
+tiny_http = "0.12"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+crc32fast = "1"
+rfd = "0.17"
+serde_json = "1"
+getrandom = "0.3"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
+
+[build-dependencies]
+embed-resource = "3"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+[features]
+devtest = []
