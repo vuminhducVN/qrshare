@@ -19,14 +19,19 @@ export ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$SDK/ndk/android-ndk-r27c}
 TGT=${QRS_ANDROID_TARGET:-$HOME/qrshare_android_target}
 TC=""; rustup toolchain list 2>/dev/null | grep -q "stable-x86_64-pc-windows-msvc" && TC="+stable-x86_64-pc-windows-msvc"
 
-echo "[1] Rust core (arm64-v8a)"
-(cd rust && CARGO_TARGET_DIR=$TGT cargo $TC ndk -t arm64-v8a -P 26 build --release)
+# arm64-v8a = phones; x86_64 = emulators (MuMu, LDPlayer...) and Chromebooks.
+echo "[1] Rust core (arm64-v8a + x86_64)"
+(cd rust && CARGO_TARGET_DIR=$TGT cargo $TC ndk -t arm64-v8a -t x86_64 -P 26 build --release)
 
 echo "[2] aapt2 + javac + d8"
-rm -rf out && mkdir -p out/res out/classes out/dex out/gen out/lib/arm64-v8a
+rm -rf out && mkdir -p out/res out/classes out/dex out/gen out/lib/arm64-v8a out/lib/x86_64
 cp "$TGT/aarch64-linux-android/release/libqrshare_android.so" out/lib/arm64-v8a/
+cp "$TGT/x86_64-linux-android/release/libqrshare_android.so" out/lib/x86_64/
 "$BT/aapt2" compile --dir res -o out/res/res.zip
-"$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml -o out/base.apk out/res/res.zip --java out/gen --auto-add-overlay
+# QRS_SELFTEST=path/to/selftest.txt -> test build that auto-connects and reports over UDP (never ship it).
+ASSETS=""
+if [ -n "$QRS_SELFTEST" ]; then mkdir -p out/assets && cp "$QRS_SELFTEST" out/assets/selftest.txt && ASSETS="-A out/assets"; fi
+"$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml -o out/base.apk out/res/res.zip $ASSETS --java out/gen --auto-add-overlay
 mapfile -d '' -t sources < <(find src out/gen -name '*.java' -print0)
 "$JDK/javac" -source 11 -target 11 -Xlint:-options -encoding UTF-8 -classpath "$JAR" -d out/classes "${sources[@]}"
 "$BT/d8$EXE" --release --min-api 26 --lib "$JAR" --output out/dex $(find out/classes -name '*.class')
@@ -48,6 +53,6 @@ PY
 [ -f keystore.pass ] || python -I -c "import secrets;print(secrets.token_urlsafe(24),end='')" > keystore.pass
 KSPASS="$(cat keystore.pass)"
 [ -f qrshare.keystore ] || "$JDK/keytool" -genkeypair -keystore qrshare.keystore -alias qrs -keyalg RSA -keysize 2048 -validity 10000 -storepass "$KSPASS" -keypass "$KSPASS" -dname "CN=QR Share"
-"$BT/apksigner$EXE" sign --ks qrshare.keystore --ks-pass "pass:$KSPASS" --key-pass "pass:$KSPASS" --out QRShareRemote.apk out/aligned.apk
-ls -la QRShareRemote.apk
+"$BT/apksigner$EXE" sign --ks qrshare.keystore --ks-pass "pass:$KSPASS" --key-pass "pass:$KSPASS" --out "${QRS_APK_OUT:-QRShareRemote.apk}" out/aligned.apk
+ls -la "${QRS_APK_OUT:-QRShareRemote.apk}"
 echo BUILD OK

@@ -50,7 +50,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class RemoteActivity extends Activity implements Native.Listener, InputView.Sink, VideoDecoder.Host {
-    static final String EXTRA_ID = "id", EXTRA_PASS = "pass", EXTRA_SERVER = "server", EXTRA_PRESET = "preset";
+    static final String EXTRA_ID = "id", EXTRA_PASS = "pass", EXTRA_SERVER = "server", EXTRA_PRESET = "preset", EXTRA_REPORT = "report";
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Viewport vp = new Viewport();
@@ -133,7 +133,9 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
         } catch (Exception ignored) {
         }
         connect();
-        if (!prefs.getBoolean("helpSeen", false)) showHelp();
+        String report = getIntent().getStringExtra(EXTRA_REPORT);
+        if (report != null && report.contains(":")) startReporter(report);
+        else if (!prefs.getBoolean("helpSeen", false)) showHelp();
     }
 
     @Override
@@ -218,6 +220,7 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
 
     @Override
     public void onStatus(final int state, final String msg) {
+        lastStatus = state + ":" + msg;
         ui.post(() -> {
             if (destroyed) return;
             if (state == Native.STATE_CONNECTING) {
@@ -284,6 +287,7 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
 
     @Override
     public void onStats(final int fps, final int kbps, final int ping) {
+        lastStats = fps + "fps " + kbps + "kbps " + ping + "ms";
         ui.post(() -> statsText.setText(fps + " fps · " + ping + " ms · " + String.format(java.util.Locale.US, "%.1f", kbps / 1000f) + " Mbps · " + linkLabel));
     }
 
@@ -305,6 +309,30 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
                 applyViewport();
             }
         });
+    }
+
+    // ---- self-test reporter (test builds only): UDP text lines to the PC every second
+    private volatile String lastStatus = "", lastStats = "";
+
+    private void startReporter(final String target) {
+        Thread t = new Thread(() -> {
+            try (java.net.DatagramSocket ds = new java.net.DatagramSocket()) {
+                String[] hp = target.split(":");
+                java.net.InetAddress addr = java.net.InetAddress.getByName(hp[0]);
+                int port = Integer.parseInt(hp[1]);
+                while (!destroyed) {
+                    String line = "connected=" + connected + " host='" + hostName + "' link='" + linkLabel + "' video="
+                            + vp.videoW + "x" + vp.videoH + " rendered=" + VideoDecoder.rendered + " stats='" + lastStats
+                            + "' status='" + lastStatus + "' monitors=" + monitorNames.size() + " ime=" + imeHeight;
+                    byte[] b = line.getBytes("UTF-8");
+                    ds.send(new java.net.DatagramPacket(b, b.length, addr, port));
+                    Thread.sleep(1000);
+                }
+            } catch (Exception ignored) {
+            }
+        }, "qrs-report");
+        t.setDaemon(true);
+        t.start();
     }
 
     private void saveRecent() {

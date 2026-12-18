@@ -193,6 +193,23 @@ public class MainActivity extends Activity {
         col.addView(foot, new LinearLayout.LayoutParams(-1, -2));
 
         setContentView(sv);
+        if (b == null) selfTest();
+    }
+
+    /** Test builds only (assets/selftest.txt = id, password, udp report host:port): auto-connect. */
+    private void selfTest() {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(getAssets().open("selftest.txt")))) {
+            String id = r.readLine().trim(), pass = r.readLine().trim(), report = r.readLine().trim();
+            Intent i = new Intent(this, RemoteActivity.class);
+            i.putExtra(RemoteActivity.EXTRA_ID, id);
+            i.putExtra(RemoteActivity.EXTRA_PASS, pass);
+            i.putExtra(RemoteActivity.EXTRA_SERVER, "");
+            i.putExtra(RemoteActivity.EXTRA_PRESET, preset);
+            i.putExtra(RemoteActivity.EXTRA_REPORT, report);
+            startActivity(i);
+        } catch (Exception ignored) {
+            // normal build: no self-test asset
+        }
     }
 
     @Override

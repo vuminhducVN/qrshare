@@ -37,6 +37,9 @@ final class VideoDecoder {
         }
     }
 
+    /** Frames rendered to the screen (diagnostics / self-test). */
+    static volatile long rendered;
+
     private final Host host;
     private final HandlerThread thread;
     private final Handler handler;
@@ -178,6 +181,7 @@ final class VideoDecoder {
                     if (mc != codec) return;
                     try {
                         mc.releaseOutputBuffer(index, true);
+                        rendered++;
                     } catch (Exception ignored) {
                     }
                 }

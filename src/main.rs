@@ -1494,4 +1494,33 @@ mod tests {
         assert!(received_frames >= 5, "got {} frames (status: {})", received_frames, vtel.status_message);
         assert!(last_dims.0 >= 640 && last_dims.1 >= 360);
     }
+
+    /// Manual device test: runs a real host for a phone/emulator to connect to.
+    /// QRS_TEST_ID=123456789 QRS_TEST_PASS=xxxx QRS_TEST_SECS=120 cargo test --release manual_host_for_device -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn manual_host_for_device() {
+        let id9 = std::env::var("QRS_TEST_ID").unwrap_or_else(|_| random_id9());
+        let pass = std::env::var("QRS_TEST_PASS").unwrap_or_else(|_| random_pass6());
+        let secs: u64 = std::env::var("QRS_TEST_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+        println!("[HOST] id={} pass={} for {}s", id9, pass, secs);
+        let host = remote::host::HostController::start(id9, pass, String::new(), 0);
+        let end = Instant::now() + Duration::from_secs(secs);
+        let mut last = String::new();
+        while Instant::now() < end {
+            let s = host.snapshot();
+            let line = format!(
+                "connected={} viewer='{}' link='{}' enc='{}' fps={} kbps={} status='{}'",
+                s.connected, s.viewer_name, s.link_label, s.encoder_name, s.fps, s.kbps, s.status_text
+            );
+            if line != last {
+                println!("[HOST] {}", line);
+                last = line;
+            }
+            std::thread::sleep(Duration::from_millis(1000));
+        }
+        for l in host.snapshot().logs {
+            println!("[HOST LOG] {}", l);
+        }
+    }
 }

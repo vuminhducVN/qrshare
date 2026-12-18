@@ -321,10 +321,18 @@ fn worker(
         };
         let since = now_unix_sec().saturating_sub(2);
         if let Err(e) = publish_wan_offer(&sig_cfg, &target_id9, &password, &wan_offer) {
-            cb.status(
-                STATE_ERROR,
-                &format!("{}: {}", tr("Không gửi được yêu cầu kết nối (kiểm tra mạng)", "Could not send connection request (check network)"), e),
-            );
+            let es = e.to_string();
+            let low = es.to_ascii_lowercase();
+            let msg = if low.contains("dns") || low.contains("resolve") || low.contains("unreachable") || low.contains("lookup") {
+                tr(
+                    "Điện thoại chưa có mạng Internet. Bật Wi-Fi hoặc 4G (tắt chế độ máy bay) rồi thử lại.",
+                    "This phone has no Internet. Turn on Wi-Fi or mobile data (airplane mode off) and retry.",
+                )
+                .to_string()
+            } else {
+                format!("{}: {}", tr("Không gửi được yêu cầu kết nối (kiểm tra mạng)", "Could not send connection request (check network)"), es)
+            };
+            cb.status(STATE_ERROR, &msg);
             return;
         }
         cb.status(STATE_CONNECTING, tr("Đang chờ máy tính xác nhận ID & mật khẩu...", "Waiting for the PC to verify ID & password..."));
