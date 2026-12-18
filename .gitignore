@@ -6,3 +6,4 @@ server/wrangler.jsonc
 server/.wrangler/
 node_modules/
 .cargo/
+site/QRShareRemote.apk
