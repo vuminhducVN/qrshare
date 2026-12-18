@@ -138,7 +138,8 @@ impl QrShareApp {
 
         Self {
             st,
-            tab: Tab::Send,
+            // `QRShare.exe --tab remote` opens straight on the Remote tab (shortcuts, support, testing).
+            tab: if std::env::args().any(|a| a == "remote") { Tab::Remote } else { Tab::Send },
             mode: ShareMode::Lan,
             en,
             qr_text_cached: String::new(),
@@ -1094,6 +1095,7 @@ impl QrShareApp {
 
         ui.horizontal_top(|ui| {
             // ================= LEFT CARD: HOST =================
+            ui.vertical(|ui| {
             Frame::none()
                 .fill(BG_SOFT)
                 .stroke(Stroke::new(1.0_f32, BORDER_LINE))
@@ -1300,10 +1302,12 @@ impl QrShareApp {
                         }
                     });
                 });
+            });
 
             ui.add_space(gap);
 
             // ================= RIGHT CARD: VIEWER =================
+            ui.vertical(|ui| {
             Frame::none()
                 .fill(BG_SOFT)
                 .stroke(Stroke::new(1.0_f32, BORDER_LINE))
@@ -1513,6 +1517,7 @@ impl QrShareApp {
                             }
                         });
                 });
+            });
         });
     }
 
