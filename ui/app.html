@@ -1,16 +1,20 @@
 <!DOCTYPE html>
 <html lang="vi"><head><meta charset="utf-8"><title>QR Share</title>
 <style>
-:root{--bg:#fff;--soft:#f5f5f7;--seg:#e8e8ed;--line:#d2d2d7;--text:#1d1d1f;--muted:#86868b;--acc:#0071e3;--ok:#1f9d55}
+:root{--bg:#fff;--soft:#f5f5f7;--seg:#e8e8ed;--line:#d2d2d7;--text:#1d1d1f;--muted:#86868b;--acc:#0071e3;--ok:#1f9d55;--bad:#d70015}
 *{box-sizing:border-box}html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--text);font:14px "Segoe UI Variable Text","Segoe UI",system-ui;display:flex;flex-direction:column;user-select:none;overflow:hidden}
-button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+button,input,select{font:inherit;color:inherit}
+button{border:0;background:none;cursor:pointer}
 .top{display:flex;align-items:center;gap:12px;padding:12px 18px;background:var(--soft);border-bottom:1px solid #ececf0}
-.logo{font-weight:700;font-size:15px}
+.logo{font-weight:700;font-size:15px;display:flex;align-items:center;gap:7px}
+.logo .ver{font-size:10.5px;font-weight:600;color:var(--acc);background:#e8f2ff;padding:2px 6px;border-radius:6px}
 .seg{display:flex;background:var(--seg);border-radius:9px;padding:3px}
-.seg button{padding:6px 16px;border-radius:7px;font-weight:500;font-size:13px}
+.seg button{padding:6px 15px;border-radius:7px;font-weight:500;font-size:13px;display:inline-flex;align-items:center;gap:6px;transition:background .12s}
 .seg button.on{background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.12)}
 .seg.lang button{padding:5px 10px;font-size:12px}
+.dot{width:7px;height:7px;border-radius:50%;background:#c7c7cc;display:inline-block;flex:none}
+.dot.ok{background:var(--ok)}.dot.acc{background:var(--acc)}
 .cli{margin-left:auto;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px}
 .cli i{width:7px;height:7px;border-radius:50%;background:#c7c7cc}.cli.on i{background:var(--ok)}
 .main{flex:1;display:grid;grid-template-columns:260px 1fr;gap:22px;padding:20px 22px;min-height:0}
@@ -23,8 +27,10 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
 .sw button.on{background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.12);font-weight:600}
 .url{font-size:11.5px;color:var(--muted);margin-top:10px;word-break:break-all;text-align:center;max-width:240px;user-select:text;min-height:30px}
 .lb{display:flex;gap:8px;margin-top:8px;width:240px}
-.btn{flex:1;padding:8px 10px;border-radius:8px;background:var(--soft);font-size:13px;font-weight:500}
+.btn{flex:1;padding:8px 12px;border-radius:8px;background:var(--soft);font-size:13px;font-weight:500;transition:background .12s}
 .btn:hover{background:#ebebf0}.btn.pri{background:var(--acc);color:#fff}.btn.pri:hover{background:#0068d1}
+.btn.bad{background:var(--bad);color:#fff}.btn.bad:hover{background:#b80012}
+.btn.sm{flex:none;padding:6px 10px;font-size:12px;border-radius:7px}
 .hint{font-size:12px;color:var(--muted);margin-top:12px;text-align:center;max-width:240px;line-height:1.45}
 .spin{width:22px;height:22px;border:2.5px solid #d2d2d7;border-top-color:var(--acc);border-radius:50%;animation:sp .8s linear infinite;margin:0 auto 10px}
 @keyframes sp{to{transform:rotate(360deg)}}
@@ -44,17 +50,75 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
 .rhead{display:flex;align-items:center;gap:8px;background:var(--soft);border-radius:10px;padding:10px 12px;margin-bottom:10px}
 .rhead .p{flex:1;min-width:0;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left}
 .rhead .btn{flex:none;background:#fff}
-.toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#1d1d1f;color:#fff;padding:8px 16px;border-radius:99px;font-size:13px;opacity:0;transition:.2s;pointer-events:none}
+
+/* Remote Desktop workspace */
+.rmain{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:18px;padding:18px 22px;min-height:0}
+.card{background:var(--soft);border-radius:14px;padding:18px;display:flex;flex-direction:column;min-height:0;border:1px solid #ececf0}
+.chead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+.chead h3{margin:0;font-size:15px;font-weight:700}
+.chead p{margin:2px 0 0;font-size:12px;color:var(--muted)}
+.switch{position:relative;width:42px;height:24px;border-radius:99px;background:#c7c7cc;transition:.18s;flex:none;cursor:pointer}
+.switch i{position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.22);transition:.18s}
+.switch.on{background:var(--ok)}.switch.on i{left:20px}
+.rstatus{display:flex;align-items:center;gap:8px;background:#fff;border:1px solid #e6e6eb;border-radius:10px;padding:9px 12px;font-size:12.5px;margin-bottom:12px;min-height:40px}
+.rstatus .txt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rstatus.conn{border-color:#b7e4c7;background:#f2fbf5;color:#146c38}
+.rstatus.off{color:var(--muted)}
+.credbox{background:#fff;border:1px solid #e6e6eb;border-radius:12px;padding:12px 14px;margin-bottom:10px}
+.credbox .lbl{font-size:11.5px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.03em;display:flex;align-items:center;justify-content:space-between;margin-bottom:4px}
+.credbox .valrow{display:flex;align-items:center;gap:8px}
+.credbox .val{flex:1;font:700 24px/1.2 "Cascadia Mono","Consolas",monospace;letter-spacing:.04em;user-select:text;color:var(--text)}
+.credbox .val.pw{font-size:20px;color:var(--acc)}
+.tag{font-size:10.5px;font-weight:600;padding:2px 7px;border-radius:99px;background:#e8f2ff;color:var(--acc);text-transform:none;letter-spacing:0}
+.rbtns{display:flex;gap:8px;margin-top:4px}
+.rfoot{margin-top:auto;padding-top:10px;font-size:11.5px;color:var(--muted);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.field{margin-bottom:10px}
+.field label{display:block;font-size:12px;font-weight:600;color:var(--muted);margin-bottom:5px}
+.inpwrap{display:flex;gap:6px;align-items:center}
+.inp,select.inp{width:100%;padding:9px 11px;border-radius:9px;border:1px solid #d8d8de;background:#fff;font-size:13.5px;outline:none;user-select:text;transition:border-color .12s}
+.inp:focus,select.inp:focus{border-color:var(--acc);box-shadow:0 0 0 3px rgba(0,113,227,.12)}
+.inp.mono{font-family:"Cascadia Mono","Consolas",monospace;font-weight:600;letter-spacing:.05em;font-size:15px}
+.cta{width:100%;padding:10px 14px;border-radius:10px;background:var(--acc);color:#fff;font-weight:600;font-size:14px;margin-top:2px;transition:background .12s}
+.cta:hover{background:#0068d1}.cta:disabled{opacity:.5;cursor:default}
+.recwrap{flex:1;display:flex;flex-direction:column;min-height:0;margin-top:12px;border-top:1px solid #e6e6eb;padding-top:10px}
+.recwrap .rh{font-size:11.5px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.03em;margin-bottom:6px}
+.reclist{flex:1;overflow:auto;padding-right:2px}
+.recrow{display:flex;align-items:center;gap:8px;background:#fff;border:1px solid #ececf0;border-radius:9px;padding:7px 10px;margin-bottom:5px;cursor:pointer;transition:border-color .12s}
+.recrow:hover{border-color:var(--acc)}
+.recrow .rn{flex:1;min-width:0}
+.recrow .rn b{display:block;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.recrow .rn small{font:11.5px "Cascadia Mono","Consolas",monospace;color:var(--muted)}
+.recrow .x{color:var(--muted);padding:3px 7px;border-radius:6px}.recrow .x:hover{background:#ebebf0;color:var(--text)}
+
+/* Modals */
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;z-index:50;padding:20px}
+.mbox{width:100%;max-width:460px;background:#fff;border-radius:16px;padding:20px;box-shadow:0 18px 50px rgba(0,0,0,.22);display:flex;flex-direction:column;max-height:90vh}
+.mbox.wide{max-width:560px}
+.mhead{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.mhead h3{margin:0;font-size:16px;font-weight:700}
+.chk{display:flex;align-items:center;gap:8px;font-size:13px;margin:8px 0;cursor:pointer}
+.chk input{width:15px;height:15px;accent-color:var(--acc);margin:0}
+.mhint{font-size:11.5px;color:var(--muted);margin-top:3px;line-height:1.4}
+.mfoot{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.logbox{background:#111622;color:#dce6f7;border-radius:10px;padding:12px;font:12px/1.55 "Cascadia Mono","Consolas",monospace;overflow:auto;flex:1;min-height:220px;max-height:360px;user-select:text;white-space:pre-wrap;word-break:break-word}
+
+.toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#1d1d1f;color:#fff;padding:8px 16px;border-radius:99px;font-size:13px;opacity:0;transition:.2s;pointer-events:none;z-index:80}
 .toast.on{opacity:1}
 [hidden]{display:none!important}
 </style></head><body>
 <div class="top">
-  <div class="logo">QR Share</div>
-  <div class="seg"><button id="tSend" class="on" data-t="send"></button><button id="tRecv"></button></div>
+  <div class="logo">QR Share <span class="ver">2.0</span></div>
+  <div class="seg">
+    <button id="tSend" class="on" data-t="send"></button>
+    <button id="tRecv"></button>
+    <button id="tRem"><span class="dot" id="remTabDot" hidden></span><span data-t="remote"></span></button>
+  </div>
   <div class="cli" id="cli"><i></i><span></span></div>
   <div class="seg lang"><button id="lVi">VI</button><button id="lEn">EN</button></div>
 </div>
-<div class="main">
+
+<!-- File Sharing view (Send & Receive) -->
+<div class="main" id="vFiles">
   <div class="left">
     <div class="qr" id="qr"></div>
     <div class="sw"><button id="mLan" class="on" data-t="lan"></button><button id="mNet" data-t="net"></button></div>
@@ -75,11 +139,126 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
     </section>
   </div>
 </div>
+
+<!-- Remote Desktop view (VoltDesk H.264 GPU + P2P UDP engine) -->
+<div class="rmain" id="vRemote" hidden>
+  <!-- Left card: Allow remote control (Host) -->
+  <div class="card">
+    <div class="chead">
+      <div><h3 data-t="rHostTitle"></h3><p data-t="rHostSub"></p></div>
+      <button id="rToggle" class="switch" type="button" role="switch" aria-checked="false"><i></i></button>
+    </div>
+    <div class="rstatus" id="rHostBanner">
+      <span class="dot" id="rHostDot"></span>
+      <span class="txt" id="rHostTxt"></span>
+      <button class="btn sm bad" id="rDiscBtn" data-t="rDisconnect" hidden></button>
+    </div>
+    <div class="credbox">
+      <div class="lbl"><span data-t="rMyId"></span></div>
+      <div class="valrow">
+        <div class="val" id="rMyId">—</div>
+        <button class="btn sm" id="rCopyId" data-t="rCopy"></button>
+      </div>
+    </div>
+    <div class="credbox">
+      <div class="lbl"><span data-t="rMyPass"></span><span class="tag" id="rFixedTag" data-t="rFixed" hidden></span></div>
+      <div class="valrow">
+        <div class="val pw" id="rMyPass">—</div>
+        <button class="btn sm" id="rNewPass" data-t="rRefreshPass"></button>
+      </div>
+    </div>
+    <div class="rbtns">
+      <button class="btn pri" id="rCopyBoth" data-t="rCopyBoth"></button>
+      <button class="btn sm" id="rBtnSettings" data-t="rSettings"></button>
+      <button class="btn sm" id="rBtnLogs" data-t="rLogs"></button>
+    </div>
+    <div class="rfoot">
+      <span data-t="rSecurityNote"></span>
+      <span id="rEncTag"></span>
+    </div>
+  </div>
+
+  <!-- Right card: Control a remote PC (Viewer) -->
+  <div class="card">
+    <div class="chead">
+      <div><h3 data-t="rViewTitle"></h3><p data-t="rViewSub"></p></div>
+      <button class="btn sm" id="rSmartPaste" data-t="rSmartPaste"></button>
+    </div>
+    <div class="field">
+      <label for="rPartnerId" data-t="rPartnerIdLbl"></label>
+      <input id="rPartnerId" class="inp mono" maxlength="11" autocomplete="off" spellcheck="false" placeholder="123 456 789">
+    </div>
+    <div class="field">
+      <label for="rPartnerPass" data-t="rPartnerPassLbl"></label>
+      <div class="inpwrap">
+        <input id="rPartnerPass" class="inp mono" type="password" autocomplete="off" spellcheck="false" placeholder="••••••">
+        <button class="btn sm" id="rTogglePass" type="button" data-t="rShow"></button>
+      </div>
+    </div>
+    <div class="field">
+      <label for="rPreset" data-t="rQualityLbl"></label>
+      <select id="rPreset" class="inp"></select>
+    </div>
+    <button class="cta" id="rConnect" data-t="rConnectBtn"></button>
+
+    <div class="recwrap">
+      <div class="rh" data-t="rRecentTitle"></div>
+      <div class="reclist" id="rRecent"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Settings Modal -->
+<div class="modal" id="mSettings" hidden>
+  <div class="mbox">
+    <div class="mhead">
+      <h3 data-t="rSettingsTitle"></h3>
+      <button class="btn sm" id="sClose">✕</button>
+    </div>
+    <label class="chk"><input type="checkbox" id="sUseFixed"><span data-t="sUseFixed"></span></label>
+    <div class="field" id="sFixedWrap">
+      <input id="sFixedPass" class="inp mono" autocomplete="off" spellcheck="false">
+      <div class="mhint" data-t="sFixedHint"></div>
+    </div>
+    <label class="chk"><input type="checkbox" id="sAutoHost"><span data-t="sAutoHost"></span></label>
+    <label class="chk"><input type="checkbox" id="sSharpen"><span data-t="sSharpen"></span></label>
+    <div class="field" style="margin-top:10px">
+      <label for="sServer" data-t="sServerLbl"></label>
+      <input id="sServer" class="inp" autocomplete="off" spellcheck="false" placeholder="http://1.2.3.4:19500">
+      <div class="mhint" data-t="sServerHint"></div>
+    </div>
+    <div class="field">
+      <label for="sUdpPort" data-t="sUdpLbl"></label>
+      <input id="sUdpPort" class="inp mono" type="number" min="0" max="65535" placeholder="0">
+      <div class="mhint" data-t="sUdpHint"></div>
+    </div>
+    <div class="mfoot">
+      <button class="btn sm" id="sCancel" data-t="cancel"></button>
+      <button class="btn sm pri" id="sSave" data-t="save"></button>
+    </div>
+  </div>
+</div>
+
+<!-- Logs Modal -->
+<div class="modal" id="mLogs" hidden>
+  <div class="mbox wide">
+    <div class="mhead">
+      <h3 data-t="rLogsTitle"></h3>
+      <button class="btn sm" id="lClose">✕</button>
+    </div>
+    <div class="logbox" id="rLogBody"></div>
+    <div class="mfoot">
+      <button class="btn sm" id="lCopy" data-t="rCopyLogs"></button>
+      <button class="btn sm pri" id="lDone" data-t="close"></button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 <script>
 const I18N = {
   vi: {
-    send: 'Gửi đi', recv: 'Nhận về', lan: 'Cùng Wi-Fi', net: 'Ngoài mạng', copy: 'Copy link', newLink: 'Đổi link',
+    send: 'Gửi đi', recv: 'Nhận về', remote: 'Điều khiển', lan: 'Cùng Wi-Fi', net: 'Ngoài mạng', copy: 'Copy link', newLink: 'Đổi link',
     dropB: 'Thả file hoặc thư mục vào đây', dropS: 'hoặc bấm để chọn file', pickDir: '＋ Chọn thư mục', clearAll: 'Xoá hết',
     openDir: 'Mở thư mục', changeDir: 'Đổi nơi lưu', clearList: 'Xoá danh sách', open: 'Mở', remove: 'Bỏ khỏi danh sách',
     hintLan: 'Quét mã bằng camera điện thoại. Trên điện thoại có thể tải file về và gửi file lên máy này.',
@@ -93,9 +272,43 @@ const I18N = {
     noItems: 'Chưa có file nào. Thêm file để điện thoại tải về.', counting: 'Đang tính…', folderZip: 'thư mục, tải về dạng .zip',
     noUps: 'Chưa nhận file nào.<br>Trên điện thoại bấm “Gửi file lên máy tính”.', received: 'đã nhận',
     got: n => 'Đã nhận: ' + n, copied: 'Đã copy link', changed: 'Đã đổi link. Link cũ không dùng được nữa.',
+    rHostTitle: 'Cho phép điều khiển máy này', rHostSub: 'Gửi ID & Mật khẩu cho máy cần kết nối tới',
+    rMyId: 'ID của máy này', rMyPass: 'Mật khẩu', rFixed: 'Cố định', rCopy: 'Copy', rRefreshPass: '↻ Đổi MK',
+    rCopyBoth: 'Copy ID & Mật khẩu', rSettings: '⚙ Cài đặt', rLogs: 'Nhật ký', rDisconnect: 'Ngắt phiên',
+    rSecurityNote: 'H.264 GPU · P2P UDP · Mã hóa đầu-cuối (E2EE)',
+    rHostOff: 'Đang tắt — bật công tắc để sẵn sàng nhận kết nối',
+    rHostReady: 'Sẵn sàng nhận kết nối · LAN & Internet (E2EE)',
+    rHostConn: (v, l, f, mb) => `Đang điều khiển bởi ${v} · ${l} · ${f} FPS · ${mb} Mbps`,
+    rViewTitle: 'Điều khiển máy tính khác', rViewSub: 'Mở cửa sổ H.264 GPU 60 FPS mượt & sắc nét',
+    rSmartPaste: 'Dán nhanh', rPartnerIdLbl: 'ID đối tác (9 số)', rPartnerPassLbl: 'Mật khẩu',
+    rShow: 'Hiện', rHide: 'Ẩn', rQualityLbl: 'Chất lượng hình ảnh', rConnectBtn: '⚡ Kết nối & Điều khiển',
+    rRecentTitle: 'Máy kết nối gần đây', rNoRecent: 'Chưa có máy nào. Sau khi kết nối sẽ tự lưu ở đây.',
+    rPresets: [
+      '1080p • 30 FPS (Siêu nét)',
+      '720p • 30 FPS (Tốc độ cao / 4G)',
+      '1080p • 60 FPS (Siêu mượt)',
+      '2K • 30 FPS (Màn lớn)',
+      '4K Gốc • 30 FPS (Nguyên bản)'
+    ],
+    rSettingsTitle: 'Cài đặt Điều khiển từ xa',
+    sUseFixed: 'Dùng mật khẩu cố định (truy cập không cần hỏi lại)',
+    sFixedHint: 'Tối thiểu 4 ký tự. Khi bật, QR Share tự sẵn sàng nhận kết nối khi khởi động.',
+    sAutoHost: 'Tự bật nhận điều khiển ngay khi mở QR Share',
+    sSharpen: 'Tăng độ nét chữ (CAS) khi xem màn hình từ xa',
+    sServerLbl: 'Máy chủ Signaling / UDP Relay riêng (tùy chọn)',
+    sServerHint: 'Để trống để dùng tự động (LAN trực tiếp + Internet E2EE). Chỉ cần nhập nếu tự chạy voltdesk-server trên VPS.',
+    sUdpLbl: 'Cổng UDP cố định cho Host (tùy chọn)',
+    sUdpHint: 'Để 0 để tự động (UPnP + STUN). Nhập số cổng nếu bạn mở Port Forward thủ công trên router.',
+    rLogsTitle: 'Nhật ký kết nối Remote', rCopyLogs: 'Copy nhật ký', rNoLogs: 'Chưa có sự kiện nào.',
+    cancel: 'Hủy', save: 'Lưu cài đặt', close: 'Đóng',
+    tCopiedId: 'Đã copy ID', tCopiedBoth: 'Đã copy ID & Mật khẩu', tNewPass: 'Đã tạo mật khẩu mới',
+    tSmartOk: 'Đã tự điền từ clipboard', tSmartNone: 'Clipboard không có ID hoặc Mật khẩu hợp lệ',
+    tNeedCreds: 'Nhập đủ ID 9 số và Mật khẩu đối tác', tLaunching: 'Đang mở cửa sổ điều khiển…',
+    tSaved: 'Đã lưu cài đặt', tFixedShort: 'Mật khẩu cố định cần ít nhất 4 ký tự', tCopiedLogs: 'Đã copy nhật ký',
+    tHostOn: 'Đã bật nhận điều khiển từ xa', tHostOff: 'Đã tắt nhận điều khiển từ xa',
   },
   en: {
-    send: 'Send', recv: 'Receive', lan: 'Same Wi-Fi', net: 'Anywhere', copy: 'Copy link', newLink: 'New link',
+    send: 'Send', recv: 'Receive', remote: 'Remote', lan: 'Same Wi-Fi', net: 'Anywhere', copy: 'Copy link', newLink: 'New link',
     dropB: 'Drop files or folders here', dropS: 'or click to choose files', pickDir: '＋ Choose folder', clearAll: 'Clear all',
     openDir: 'Open folder', changeDir: 'Change', clearList: 'Clear list', open: 'Open', remove: 'Remove from list',
     hintLan: 'Scan with your phone camera. On the phone you can download files and send files to this computer.',
@@ -109,26 +322,120 @@ const I18N = {
     noItems: 'No files yet. Add files for your phone to download.', counting: 'Counting…', folderZip: 'folder, downloads as .zip',
     noUps: 'Nothing received yet.<br>On the phone, tap “Send files to computer”.', received: 'received',
     got: n => 'Received: ' + n, copied: 'Link copied', changed: 'New link created. The old link no longer works.',
+    rHostTitle: 'Allow remote control', rHostSub: 'Share this ID & Password to let another PC connect',
+    rMyId: 'This PC ID', rMyPass: 'Password', rFixed: 'Fixed', rCopy: 'Copy', rRefreshPass: '↻ New',
+    rCopyBoth: 'Copy ID & Password', rSettings: '⚙ Settings', rLogs: 'Logs', rDisconnect: 'Disconnect',
+    rSecurityNote: 'H.264 GPU · P2P UDP · End-to-end encrypted (E2EE)',
+    rHostOff: 'Off — flip the switch to accept remote connections',
+    rHostReady: 'Ready for connections · LAN & Internet (E2EE)',
+    rHostConn: (v, l, f, mb) => `Controlled by ${v} · ${l} · ${f} FPS · ${mb} Mbps`,
+    rViewTitle: 'Control a remote PC', rViewSub: 'Opens a low-latency H.264 GPU 60 FPS viewer window',
+    rSmartPaste: 'Smart Paste', rPartnerIdLbl: 'Partner ID (9 digits)', rPartnerPassLbl: 'Password',
+    rShow: 'Show', rHide: 'Hide', rQualityLbl: 'Stream quality', rConnectBtn: '⚡ Connect & Control',
+    rRecentTitle: 'Recent computers', rNoRecent: 'No recent computers yet.',
+    rPresets: [
+      '1080p • 30 FPS (Sharp)',
+      '720p • 30 FPS (Fast / 4G)',
+      '1080p • 60 FPS (Smooth)',
+      '2K • 30 FPS (Large screen)',
+      '4K Native • 30 FPS'
+    ],
+    rSettingsTitle: 'Remote Desktop Settings',
+    sUseFixed: 'Use a fixed password (unattended access)',
+    sFixedHint: 'At least 4 characters. Enables auto-ready host when QR Share starts.',
+    sAutoHost: 'Auto-enable remote host when QR Share starts',
+    sSharpen: 'Contrast-Adaptive Text Sharpening (CAS) in viewer',
+    sServerLbl: 'Custom Signaling / UDP Relay server (optional)',
+    sServerHint: 'Leave blank for zero-config LAN + Internet E2EE. Set only if running your own voltdesk-server.',
+    sUdpLbl: 'Fixed Host UDP port (optional)',
+    sUdpHint: 'Use 0 for automatic (UPnP + STUN), or set a port-forwarded UDP port.',
+    rLogsTitle: 'Remote Connection Logs', rCopyLogs: 'Copy logs', rNoLogs: 'No events yet.',
+    cancel: 'Cancel', save: 'Save', close: 'Close',
+    tCopiedId: 'ID copied', tCopiedBoth: 'ID & Password copied', tNewPass: 'New password generated',
+    tSmartOk: 'Filled from clipboard', tSmartNone: 'No valid ID or password in clipboard',
+    tNeedCreds: 'Enter a 9-digit Partner ID and Password', tLaunching: 'Opening remote viewer…',
+    tSaved: 'Settings saved', tFixedShort: 'Fixed password must be at least 4 characters', tCopiedLogs: 'Logs copied',
+    tHostOn: 'Remote host enabled', tHostOff: 'Remote host disabled',
   },
 };
+
 let lang = localStorage.getItem('lang') || ((/^vi/i.test(navigator.language || '') || /Asia\/(Ho_Chi_Minh|Saigon)/.test(Intl.DateTimeFormat().resolvedOptions().timeZone || '')) ? 'vi' : 'en');
 const T = k => I18N[lang][k];
 const $ = id => document.getElementById(id);
-let mode = 'lan', S = null, curUrl = '';
+let mode = 'lan', curTab = 'send', S = null, curUrl = '', lastRecentKey = '', lastLogKey = '', lastServerPreset = null;
 const post = p => fetch(p, {method: 'POST'}).then(refresh);
+
+async function copyText(str){
+  try { await navigator.clipboard.writeText(str); }
+  catch(e){ const t = document.createElement('textarea'); t.value = str; document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); }
+}
+function fmtId(raw){
+  const d = (raw || '').replace(/\D/g, '').slice(0, 9);
+  if(d.length <= 3) return d;
+  if(d.length <= 6) return d.slice(0, 3) + ' ' + d.slice(3);
+  return d.slice(0, 3) + ' ' + d.slice(3, 6) + ' ' + d.slice(6);
+}
+function parseSmartJS(raw){
+  const t = (raw || '').trim(); if(!t) return {};
+  const lo = t.toLowerCase();
+  let expPass = null;
+  for(const tag of ['pass:', 'password:', 'mk:', 'mật khẩu:']){
+    const idx = lo.indexOf(tag);
+    if(idx >= 0){
+      const after = t.slice(idx + tag.length);
+      const tok = after.split(/[\s|,;]+/).find(Boolean);
+      if(tok){ expPass = tok; break; }
+    }
+  }
+  const m = t.match(/(\d[\s\-_]*){9}/);
+  if(m){
+    const id9 = m[0].replace(/\D/g, '').slice(0, 9);
+    let pass = expPass;
+    if(!pass){
+      const rest = t.slice(m.index + m[0].length).trim();
+      const tok = rest.split(/[\s|/,;]+/).map(x => x.replace(/^[:-]+|[:-]+$/g, '')).find(x => x.length >= 4 && !/^(pass|password|mk)$/i.test(x));
+      if(tok) pass = tok;
+    }
+    return { id9: fmtId(id9), password: pass || null };
+  }
+  if(expPass) return { password: expPass };
+  if(t.length >= 4 && t.length <= 32 && !/\s/.test(t)) return { password: t };
+  return {};
+}
+function fillPresetSelect(){
+  const sel = $('rPreset');
+  const prev = sel.value || (S && S.remote ? String(S.remote.defaultPreset) : '0');
+  sel.innerHTML = '';
+  T('rPresets').forEach((label, idx) => {
+    const o = document.createElement('option'); o.value = String(idx); o.textContent = label; sel.append(o);
+  });
+  sel.value = prev;
+}
 function setLang(l, save){
   lang = l; if(save) localStorage.setItem('lang', l); document.documentElement.lang = l;
   $('lVi').classList.toggle('on', l === 'vi'); $('lEn').classList.toggle('on', l === 'en');
   document.querySelectorAll('[data-t]').forEach(e => e.textContent = T(e.dataset.t));
+  $('rTogglePass').textContent = $('rPartnerPass').type === 'password' ? T('rShow') : T('rHide');
+  fillPresetSelect();
   fetch('lang?v=' + l, {method: 'POST'});
-  $('qr')._h = null; render();
+  $('qr')._h = null; lastRecentKey = ''; render();
 }
 function fmt(n){ if(n < 1024) return n + ' B'; const u = ['KB','MB','GB','TB']; let i = -1; do { n /= 1024; i++ } while(n >= 1024 && i < 3); const s = n.toFixed(n < 10 ? 1 : 0); return (lang === 'vi' ? s.replace('.', ',') : s) + ' ' + u[i]; }
 function ext(n, dir){ if(dir) return 'DIR'; const m = n.match(/\.([a-z0-9]{1,4})$/i); return m ? m[1].toUpperCase() : 'FILE'; }
-function toast(t){ const e = $('toast'); e.textContent = t; e.classList.add('on'); clearTimeout(e._t); e._t = setTimeout(() => e.classList.remove('on'), 1600); }
+function toast(t){ const e = $('toast'); e.textContent = t; e.classList.add('on'); clearTimeout(e._t); e._t = setTimeout(() => e.classList.remove('on'), 1800); }
 function dragHL(on){ $('drop').classList.toggle('hl', on); }
 function showSend(){ setTab('send'); }
-function setTab(t){ $('tSend').classList.toggle('on', t === 'send'); $('tRecv').classList.toggle('on', t === 'recv'); $('vSend').hidden = t !== 'send'; $('vRecv').hidden = t !== 'recv'; }
+function setTab(t){
+  curTab = t;
+  $('tSend').classList.toggle('on', t === 'send');
+  $('tRecv').classList.toggle('on', t === 'recv');
+  $('tRem').classList.toggle('on', t === 'remote');
+  $('vFiles').hidden = t === 'remote';
+  $('vRemote').hidden = t !== 'remote';
+  $('vSend').hidden = t !== 'send';
+  $('vRecv').hidden = t !== 'recv';
+  if(t === 'remote') post('remote/enable');
+}
 function setMode(m){
   mode = m; $('mLan').classList.toggle('on', m === 'lan'); $('mNet').classList.toggle('on', m === 'net');
   if(m === 'net' && S && (S.tun === 'off' || S.tun === 'err')) post('tunnel?on=1'); else render();
@@ -157,6 +464,72 @@ function renderQR(){
   q.classList.toggle('has', !!url); $('url').textContent = url; $('hint').textContent = hint; curUrl = url;
   $('copy').disabled = !url; $('copy').style.opacity = url ? 1 : .5;
 }
+function renderRemote(){
+  const R = S.remote; if(!R) return;
+  const dot = $('remTabDot');
+  dot.hidden = !R.hostOn;
+  dot.className = 'dot ' + (R.connected ? 'ok' : 'acc');
+
+  const sw = $('rToggle');
+  sw.classList.toggle('on', !!R.hostOn);
+  sw.setAttribute('aria-checked', R.hostOn ? 'true' : 'false');
+
+  const bn = $('rHostBanner'), hd = $('rHostDot'), ht = $('rHostTxt');
+  bn.classList.toggle('conn', !!R.connected);
+  bn.classList.toggle('off', !R.hostOn);
+  hd.className = 'dot' + (R.connected ? ' ok' : (R.hostOn ? ' ok' : ''));
+  if(!R.hostOn){
+    ht.textContent = T('rHostOff');
+  } else if(R.connected){
+    ht.textContent = T('rHostConn')(R.viewerName || 'Viewer', R.linkLabel || 'P2P', R.fps || 0, ((R.kbps || 0) / 1000).toFixed(1));
+  } else {
+    ht.textContent = T('rHostReady');
+  }
+  $('rDiscBtn').hidden = !R.connected;
+
+  $('rMyId').textContent = R.id9Fmt || '—';
+  $('rMyPass').textContent = R.password || '—';
+  $('rFixedTag').hidden = !R.hasFixedPass;
+  $('rEncTag').textContent = R.connected && R.encoderName ? R.encoderName : '';
+
+  if(lastServerPreset !== R.defaultPreset){
+    lastServerPreset = R.defaultPreset;
+    $('rPreset').value = String(R.defaultPreset || 0);
+  }
+
+  const rKey = JSON.stringify(R.recentPeers || []) + '|' + lang;
+  if(rKey !== lastRecentKey){
+    lastRecentKey = rKey;
+    const box = $('rRecent'); box.innerHTML = '';
+    const list = R.recentPeers || [];
+    if(!list.length){
+      box.innerHTML = '<div class="empty" style="padding:16px 8px">' + T('rNoRecent') + '</div>';
+    } else {
+      list.forEach(p => {
+        const el = document.createElement('div'); el.className = 'recrow';
+        const rn = document.createElement('div'); rn.className = 'rn';
+        const b = document.createElement('b'); b.textContent = p.label;
+        const sm = document.createElement('small'); sm.textContent = p.id9Fmt;
+        rn.append(b, sm);
+        const x = document.createElement('button'); x.className = 'x'; x.textContent = '✕'; x.title = T('remove');
+        x.onclick = e => { e.stopPropagation(); post('remote/remove_peer?id=' + p.id9); };
+        el.onclick = () => { $('rPartnerId').value = p.id9Fmt; $('rPartnerPass').focus(); };
+        el.append(rn, x); box.append(el);
+      });
+    }
+  }
+
+  if(!$('mLogs').hidden){
+    const logs = R.logs || [];
+    const lKey = logs.join('\n');
+    if(lKey !== lastLogKey){
+      lastLogKey = lKey;
+      const lb = $('rLogBody');
+      lb.textContent = logs.length ? logs.join('\n') : T('rNoLogs');
+      lb.scrollTop = lb.scrollHeight;
+    }
+  }
+}
 function render(){
   if(!S) return;
   renderQR();
@@ -176,25 +549,170 @@ function render(){
   })));
   const n = S.ups.filter(u => !u.done).length;
   $('tRecv').textContent = n ? T('recv') + ' (' + n + ')' : T('recv');
+  renderRemote();
 }
+
 let busy = false;
 async function refresh(){
   if(busy) return; busy = true;
-  try { const r = await fetch('state', {cache: 'no-store'}); const prev = S; S = await r.json();
-    if(prev){ const was = new Set(prev.ups.filter(u => u.done).map(u => u.id)); const nw = S.ups.filter(u => u.done && !was.has(u.id)); if(nw.length) toast(T('got')(nw[0].name)); }
-    render(); } catch(e) {}
+  try {
+    const r = await fetch('state', {cache: 'no-store'}); const prev = S; S = await r.json();
+    if(prev){
+      const was = new Set(prev.ups.filter(u => u.done).map(u => u.id));
+      const nw = S.ups.filter(u => u.done && !was.has(u.id));
+      if(nw.length) toast(T('got')(nw[0].name));
+    }
+    render();
+  } catch(e) {}
   busy = false;
 }
-$('tSend').onclick = () => setTab('send'); $('tRecv').onclick = () => setTab('recv');
-$('mLan').onclick = () => setMode('lan'); $('mNet').onclick = () => setMode('net');
-$('lVi').onclick = () => setLang('vi', true); $('lEn').onclick = () => setLang('en', true);
-$('drop').onclick = () => post('pick?kind=files'); $('pickDir').onclick = () => post('pick?kind=dir');
-$('clear').onclick = () => post('clear'); $('clrU').onclick = () => post('clearups');
-$('openR').onclick = () => post('open'); $('chR').onclick = () => post('pick?kind=recv');
+
+// File sharing actions
+$('tSend').onclick = () => setTab('send');
+$('tRecv').onclick = () => setTab('recv');
+$('tRem').onclick = () => setTab('remote');
+$('mLan').onclick = () => setMode('lan');
+$('mNet').onclick = () => setMode('net');
+$('lVi').onclick = () => setLang('vi', true);
+$('lEn').onclick = () => setLang('en', true);
+$('drop').onclick = () => post('pick?kind=files');
+$('pickDir').onclick = () => post('pick?kind=dir');
+$('clear').onclick = () => post('clear');
+$('clrU').onclick = () => post('clearups');
+$('openR').onclick = () => post('open');
+$('chR').onclick = () => post('pick?kind=recv');
 $('newl').onclick = () => post('newlink').then(() => toast(T('changed')));
-$('copy').onclick = async () => { if(!curUrl) return; try { await navigator.clipboard.writeText(curUrl) } catch(e) { const t = document.createElement('textarea'); t.value = curUrl; document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); } toast(T('copied')); };
-document.addEventListener('contextmenu', e => e.preventDefault());
-document.addEventListener('keydown', e => { if(e.key === 'F5' || (e.ctrlKey && e.key.toLowerCase() === 'r')) e.preventDefault(); });
+$('copy').onclick = async () => { if(!curUrl) return; await copyText(curUrl); toast(T('copied')); };
+
+// Remote Desktop Host actions
+$('rToggle').onclick = () => {
+  if(!S || !S.remote) return;
+  const next = !S.remote.hostOn;
+  post('remote/toggle?on=' + (next ? '1' : '0')).then(() => toast(next ? T('tHostOn') : T('tHostOff')));
+};
+$('rDiscBtn').onclick = () => post('remote/disconnect');
+$('rCopyId').onclick = async () => {
+  if(!S || !S.remote) return;
+  await copyText(S.remote.id9Fmt); toast(T('tCopiedId'));
+};
+$('rNewPass').onclick = () => post('remote/newpass').then(() => toast(T('tNewPass')));
+$('rCopyBoth').onclick = async () => {
+  if(!S || !S.remote) return;
+  await copyText(`QR Share Remote ID: ${S.remote.id9Fmt} | Pass: ${S.remote.password}`);
+  toast(T('tCopiedBoth'));
+};
+
+// Remote Desktop Viewer actions
+$('rPartnerId').addEventListener('input', e => {
+  const f = fmtId(e.target.value);
+  if(e.target.value !== f) e.target.value = f;
+});
+$('rPartnerId').addEventListener('paste', e => {
+  const text = (e.clipboardData || window.clipboardData).getData('text');
+  const parsed = parseSmartJS(text);
+  if(parsed.id9 || parsed.password){
+    e.preventDefault();
+    if(parsed.id9) $('rPartnerId').value = parsed.id9;
+    if(parsed.password) $('rPartnerPass').value = parsed.password;
+    toast(T('tSmartOk'));
+  }
+});
+$('rSmartPaste').onclick = async () => {
+  try {
+    const r = await fetch('remote/smartpaste', {method: 'POST'});
+    const d = await r.json();
+    if(d.id9 || d.password){
+      if(d.id9) $('rPartnerId').value = d.id9;
+      if(d.password) $('rPartnerPass').value = d.password;
+      toast(T('tSmartOk'));
+    } else {
+      toast(T('tSmartNone'));
+    }
+  } catch(e) { toast(T('tSmartNone')); }
+};
+$('rTogglePass').onclick = () => {
+  const ip = $('rPartnerPass');
+  ip.type = ip.type === 'password' ? 'text' : 'password';
+  $('rTogglePass').textContent = ip.type === 'password' ? T('rShow') : T('rHide');
+};
+$('rPreset').onchange = () => {
+  lastServerPreset = Number($('rPreset').value);
+  post('remote/preset?v=' + $('rPreset').value);
+};
+async function doConnect(){
+  const id9 = $('rPartnerId').value.replace(/\D/g, '');
+  const password = $('rPartnerPass').value.trim();
+  if(id9.length !== 9 || !password){ toast(T('tNeedCreds')); return; }
+  const preset = Number($('rPreset').value || 0);
+  try {
+    const r = await fetch('remote/connect', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ id9, password, preset }),
+    });
+    const d = await r.json();
+    if(d.ok) toast(T('tLaunching'));
+    else toast(d.error || T('tNeedCreds'));
+  } catch(e) {}
+}
+$('rConnect').onclick = doConnect;
+$('rPartnerPass').addEventListener('keydown', e => { if(e.key === 'Enter') doConnect(); });
+$('rPartnerId').addEventListener('keydown', e => { if(e.key === 'Enter') $('rPartnerPass').focus(); });
+
+// Settings modal
+function openSettings(){
+  if(!S || !S.remote) return;
+  const R = S.remote;
+  $('sUseFixed').checked = !!R.hasFixedPass;
+  $('sFixedPass').value = R.fixedPassword || '';
+  $('sFixedWrap').hidden = !R.hasFixedPass;
+  $('sAutoHost').checked = !!R.autoHost;
+  $('sSharpen').checked = !!R.sharpenText;
+  $('sServer').value = R.customServerUrl || '';
+  $('sUdpPort').value = R.hostUdpPort ? String(R.hostUdpPort) : '0';
+  $('mSettings').hidden = false;
+}
+$('sUseFixed').onchange = () => { $('sFixedWrap').hidden = !$('sUseFixed').checked; };
+$('rBtnSettings').onclick = openSettings;
+$('sClose').onclick = $('sCancel').onclick = () => { $('mSettings').hidden = true; };
+$('mSettings').onclick = e => { if(e.target === $('mSettings')) $('mSettings').hidden = true; };
+$('sSave').onclick = async () => {
+  const useFixedPass = $('sUseFixed').checked;
+  const fixedPassword = $('sFixedPass').value.trim();
+  if(useFixedPass && fixedPassword.length < 4){ toast(T('tFixedShort')); return; }
+  const body = {
+    useFixedPass,
+    fixedPassword,
+    autoHost: $('sAutoHost').checked,
+    sharpenText: $('sSharpen').checked,
+    customServerUrl: $('sServer').value.trim(),
+    hostUdpPort: Number($('sUdpPort').value || 0) || 0,
+  };
+  await fetch('remote/settings', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(body),
+  });
+  $('mSettings').hidden = true;
+  await refresh();
+  toast(T('tSaved'));
+};
+
+// Logs modal
+$('rBtnLogs').onclick = () => {
+  lastLogKey = '';
+  $('mLogs').hidden = false;
+  renderRemote();
+};
+$('lClose').onclick = $('lDone').onclick = () => { $('mLogs').hidden = true; };
+$('mLogs').onclick = e => { if(e.target === $('mLogs')) $('mLogs').hidden = true; };
+$('lCopy').onclick = async () => { await copyText($('rLogBody').textContent || ''); toast(T('tCopiedLogs')); };
+
+document.addEventListener('contextmenu', e => { if(!e.target.closest('input,textarea')) e.preventDefault(); });
+document.addEventListener('keydown', e => {
+  if(e.key === 'F5' || (e.ctrlKey && e.key.toLowerCase() === 'r')) e.preventDefault();
+  if(e.key === 'Escape'){ $('mSettings').hidden = true; $('mLogs').hidden = true; }
+});
 setLang(lang); refresh(); setInterval(refresh, 800);
 </script>
 </body></html>

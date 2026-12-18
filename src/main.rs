@@ -1,4 +1,4 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -8,32 +8,29 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
+mod app_ui;
+mod remote;
+#[cfg(test)]
+mod stress_tests;
 mod zipstream;
 
+use remote::config::RemoteConfig;
+use remote::crypto::random_pass6;
+use remote::host::HostController;
+use remote::protocol::{format_id9, normalize_id9};
+use remote::viewer_win::ViewerLaunchPayload;
 use serde_json::json;
-use tao::dpi::LogicalSize;
-use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::platform::windows::IconExtWindows;
-use tao::window::WindowBuilder;
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
-use wry::{DragDropEvent, WebViewBuilder};
 
-const APP_HTML: &str = include_str!("../ui/app.html");
 const PHONE_HTML: &str = include_str!("../ui/phone.html");
 const GONE_HTML: &str = "<!DOCTYPE html><html lang=vi><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><body style='font-family:system-ui;text-align:center;padding:60px 20px;color:#1d1d1f'><h2>Link không còn dùng được</h2><p style='color:#86868b'>Quét lại mã QR mới trên máy tính.</p><h2 style='margin-top:40px'>This link has expired</h2><p style='color:#86868b'>Scan the new QR code on the computer.</p></body></html>";
 const NO_WIN: u32 = 0x0800_0000;
 const API: &str = "https://qrshare.site/api";
 const CF_URL: &str = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe";
 
-enum UserEvent {
-    Pick(&'static str),
-    Js(String),
-}
-
-enum Tun {
+pub(crate) enum Tun {
     Off,
     Downloading,
     Starting,
@@ -41,51 +38,127 @@ enum Tun {
     Err(String),
 }
 
-struct Item {
-    id: u32,
-    path: PathBuf,
-    name: String,
-    size: u64,
-    dir: bool,
+pub(crate) struct Item {
+    pub(crate) id: u32,
+    pub(crate) path: PathBuf,
+    pub(crate) name: String,
+    pub(crate) size: u64,
+    pub(crate) dir: bool,
 }
 
-struct Up {
-    name: String,
-    total: u64,
-    got: u64,
-    done: bool,
-    part: PathBuf,
-    fin: Option<PathBuf>,
-    offs: HashSet<u64>,
+pub(crate) struct Up {
+    pub(crate) name: String,
+    pub(crate) total: u64,
+    pub(crate) got: u64,
+    pub(crate) done: bool,
+    pub(crate) part: PathBuf,
+    pub(crate) fin: Option<PathBuf>,
+    pub(crate) offs: HashSet<u64>,
 }
 
-struct St {
-    token: String,
-    admin: String,
-    port: u16,
-    pc: String,
-    items: Vec<Item>,
-    next_id: u32,
-    recv_dir: PathBuf,
-    ups: HashMap<String, Up>,
-    ups_order: Vec<String>,
-    tun: Tun,
-    tun_gen: u64,
-    tun_child: Option<Child>,
-    clients: HashMap<String, Instant>,
-    lang: String,
+pub(crate) struct RemoteState {
+    pub(crate) cfg: RemoteConfig,
+    pub(crate) cfg_mtime: Option<SystemTime>,
+    pub(crate) password: String,
+    pub(crate) host: Option<HostController>,
+    pub(crate) manually_stopped: bool,
 }
 
-type S = Arc<Mutex<St>>;
-type Px = Arc<Mutex<EventLoopProxy<UserEvent>>>;
+impl RemoteState {
+    fn new() -> Self {
+        let cfg = RemoteConfig::load_or_create();
+        let cfg_mtime = RemoteConfig::mtime();
+        let password = cfg.active_password();
+        let has_fixed = cfg
+            .fixed_password
+            .as_ref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        let host = if cfg.auto_host || has_fixed {
+            Some(HostController::start(
+                cfg.my_id9.clone(),
+                password.clone(),
+                cfg.custom_server_url.clone(),
+                cfg.host_udp_port,
+            ))
+        } else {
+            None
+        };
+        Self {
+            cfg,
+            cfg_mtime,
+            password,
+            host,
+            manually_stopped: false,
+        }
+    }
 
-fn data_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    pub(crate) fn ensure_host_started(&mut self) {
+        if self.host.is_none() {
+            self.host = Some(HostController::start(
+                self.cfg.my_id9.clone(),
+                self.password.clone(),
+                self.cfg.custom_server_url.clone(),
+                self.cfg.host_udp_port,
+            ));
+        }
+    }
+
+    pub(crate) fn stop_host(&mut self) {
+        if let Some(h) = self.host.take() {
+            h.disconnect_active_viewer();
+            drop(h);
+        }
+    }
+
+    pub(crate) fn sync_from_disk_if_newer(&mut self) {
+        let mt = RemoteConfig::mtime();
+        if mt.is_some() && mt != self.cfg_mtime {
+            let disk = RemoteConfig::load_or_create();
+            self.cfg.recent_peers = disk.recent_peers;
+            self.cfg.default_preset = disk.default_preset;
+            self.cfg.sharpen_text = disk.sharpen_text;
+            self.cfg_mtime = mt;
+        }
+    }
+
+    pub(crate) fn save_cfg(&mut self) {
+        self.cfg.save();
+        self.cfg_mtime = RemoteConfig::mtime();
+    }
+}
+
+pub(crate) struct St {
+    pub(crate) token: String,
+    pub(crate) admin: String,
+    pub(crate) port: u16,
+    pub(crate) pc: String,
+    pub(crate) items: Vec<Item>,
+    pub(crate) next_id: u32,
+    pub(crate) recv_dir: PathBuf,
+    pub(crate) ups: HashMap<String, Up>,
+    pub(crate) ups_order: Vec<String>,
+    pub(crate) tun: Tun,
+    pub(crate) tun_gen: u64,
+    pub(crate) tun_child: Option<Child>,
+    pub(crate) clients: HashMap<String, Instant>,
+    pub(crate) lang: String,
+    pub(crate) remote: RemoteState,
+}
+
+pub(crate) type S = Arc<Mutex<St>>;
+
+pub(crate) fn data_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
     base.join("QRShare")
 }
 
 fn default_recv() -> PathBuf {
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let home = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
     home.join("Downloads").join("QR Share")
 }
 
@@ -96,7 +169,7 @@ fn rand_str(n: usize) -> String {
     b.iter().map(|x| A[*x as usize % A.len()] as char).collect()
 }
 
-/// Every child process (cloudflared, WebView2) dies with us, even on crash.
+/// Every child process (cloudflared, remote viewer) dies with us, even on crash.
 fn kill_children_on_exit() {
     use windows_sys::Win32::System::JobObjects::*;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -117,11 +190,28 @@ fn kill_children_on_exit() {
     }
 }
 
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let msg = format!("QR Share gặp lỗi không mong muốn:\r\n\r\n{}", info);
+        let dd = data_dir();
+        let _ = fs::create_dir_all(&dd);
+        let _ = fs::write(dd.join("crash.log"), &msg);
+        remote::viewer_win::show_error_box("QR Share — Lỗi khởi chạy", &msg);
+    }));
+}
+
 fn main() {
+    install_panic_hook();
+
+    // Subprocess mode: launch native GPU H.264 Remote Viewer window from this exact single .exe!
+    if std::env::args().any(|a| a == "--remote-viewer") {
+        remote::viewer_win::run_viewer_from_stdin();
+        return;
+    }
+
     let dd = data_dir();
     let _ = fs::create_dir_all(&dd);
     kill_children_on_exit();
-    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", dd.join("wv2"));
 
     let token = fs::read_to_string(dd.join("token.txt"))
         .ok()
@@ -144,7 +234,7 @@ fn main() {
     let _ = fs::write(dd.join("devtest_admin.txt"), format!("{}:{}", port, admin));
     let st: S = Arc::new(Mutex::new(St {
         token,
-        admin: admin.clone(),
+        admin,
         port,
         pc: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into()),
         items: vec![],
@@ -157,91 +247,23 @@ fn main() {
         tun_child: None,
         clients: HashMap::new(),
         lang: "vi".into(),
+        remote: RemoteState::new(),
     }));
 
-    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
-    let proxy = event_loop.create_proxy();
     {
         let st = st.clone();
-        let px: Px = Arc::new(Mutex::new(proxy.clone()));
         std::thread::spawn(move || {
             for req in server.incoming_requests() {
                 let st = st.clone();
-                let px = px.clone();
-                std::thread::spawn(move || handle(&st, &px, req));
+                std::thread::spawn(move || handle(&st, req));
             }
         });
     }
 
-    let window = WindowBuilder::new()
-        .with_title("QR Share")
-        .with_inner_size(LogicalSize::new(880.0, 580.0))
-        .with_min_inner_size(LogicalSize::new(740.0, 500.0))
-        .with_window_icon(tao::window::Icon::from_resource(1, None).ok())
-        .build(&event_loop)
-        .expect("window");
+    app_ui::run_main_window(st.clone());
 
-    let url = format!("http://127.0.0.1:{}/a/{}/", port, admin);
-    let st2 = st.clone();
-    let px2 = proxy.clone();
-    let webview = WebViewBuilder::new()
-        .with_url(&url)
-        .with_drag_drop_handler(move |e| {
-            match e {
-                DragDropEvent::Enter { .. } => {
-                    let _ = px2.send_event(UserEvent::Js("dragHL(true)".into()));
-                }
-                DragDropEvent::Leave => {
-                    let _ = px2.send_event(UserEvent::Js("dragHL(false)".into()));
-                }
-                DragDropEvent::Drop { paths, .. } => {
-                    add_paths(&st2, paths);
-                    let _ = px2.send_event(UserEvent::Js("dragHL(false);showSend();refresh()".into()));
-                }
-                _ => {}
-            }
-            true
-        })
-        .build(&window)
-        .expect("webview");
-
-    event_loop.run(move |event, _, cf| {
-        *cf = ControlFlow::Wait;
-        match event {
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                tunnel_stop(&st);
-                *cf = ControlFlow::Exit;
-            }
-            Event::UserEvent(UserEvent::Js(s)) => {
-                let _ = webview.evaluate_script(&s);
-            }
-            Event::UserEvent(UserEvent::Pick(kind)) => {
-                let en = st.lock().unwrap().lang == "en";
-                let tr = |vi: &'static str, e: &'static str| if en { e } else { vi };
-                match kind {
-                    "files" => {
-                        if let Some(v) = rfd::FileDialog::new().set_title(tr("Chọn file để gửi", "Choose files to send")).set_parent(&window).pick_files() {
-                            add_paths(&st, v);
-                        }
-                    }
-                    "dir" => {
-                        if let Some(p) = rfd::FileDialog::new().set_title(tr("Chọn thư mục để gửi", "Choose a folder to send")).set_parent(&window).pick_folder() {
-                            add_paths(&st, vec![p]);
-                        }
-                    }
-                    "recv" => {
-                        if let Some(p) = rfd::FileDialog::new().set_title(tr("Chọn nơi lưu file nhận", "Choose where to save received files")).set_parent(&window).pick_folder() {
-                            let _ = fs::write(data_dir().join("recv.txt"), p.to_string_lossy().as_bytes());
-                            st.lock().unwrap().recv_dir = p;
-                        }
-                    }
-                    _ => {}
-                }
-                let _ = webview.evaluate_script("refresh()");
-            }
-            _ => {}
-        }
-    });
+    tunnel_stop(&st);
+    st.lock().unwrap().remote.stop_host();
 }
 
 fn bind() -> (Server, u16) {
@@ -255,10 +277,13 @@ fn bind() -> (Server, u16) {
     (s, p)
 }
 
-fn add_paths(st: &S, paths: Vec<PathBuf>) {
+pub(crate) fn add_paths(st: &S, paths: Vec<PathBuf>) {
     for p in paths {
         let Ok(md) = fs::metadata(&p) else { continue };
-        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.to_string_lossy().to_string());
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| p.to_string_lossy().to_string());
         let id = {
             let mut s = st.lock().unwrap();
             if s.items.iter().any(|i| i.path == p) {
@@ -266,7 +291,13 @@ fn add_paths(st: &S, paths: Vec<PathBuf>) {
             }
             let id = s.next_id;
             s.next_id += 1;
-            s.items.push(Item { id, path: p.clone(), name, size: if md.is_dir() { 0 } else { md.len() }, dir: md.is_dir() });
+            s.items.push(Item {
+                id,
+                path: p.clone(),
+                name,
+                size: if md.is_dir() { 0 } else { md.len() },
+                dir: md.is_dir(),
+            });
             id
         };
         if md.is_dir() {
@@ -277,6 +308,44 @@ fn add_paths(st: &S, paths: Vec<PathBuf>) {
                     i.size = size;
                 }
             });
+        }
+    }
+}
+
+pub(crate) fn new_share_link(st: &S) {
+    let t = rand_str(12);
+    let _ = fs::write(data_dir().join("token.txt"), &t);
+    let mut s = st.lock().unwrap();
+    s.token = t;
+    s.clients.clear();
+}
+
+pub(crate) fn clear_done_uploads(st: &S) {
+    let mut s = st.lock().unwrap();
+    let done: Vec<String> = s
+        .ups
+        .iter()
+        .filter(|(_, u)| u.done)
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in done {
+        s.ups.remove(&k);
+    }
+    let St { ups, ups_order, .. } = &mut *s;
+    ups_order.retain(|k| ups.contains_key(k));
+}
+
+pub(crate) fn open_recv_target(st: &S, id: Option<&str>) {
+    let s = st.lock().unwrap();
+    match id.and_then(|k| s.ups.get(k)).and_then(|u| u.fin.clone()) {
+        Some(f) => {
+            let _ = Command::new("explorer.exe")
+                .raw_arg(format!("/select,\"{}\"", f.display()))
+                .spawn();
+        }
+        None => {
+            let _ = fs::create_dir_all(&s.recv_dir);
+            let _ = Command::new("explorer.exe").arg(&s.recv_dir).spawn();
         }
     }
 }
@@ -292,7 +361,7 @@ fn dir_size(p: &Path) -> u64 {
         .sum()
 }
 
-fn lan_ip() -> Option<String> {
+pub(crate) fn lan_ip() -> Option<String> {
     let s = UdpSocket::bind("0.0.0.0:0").ok()?;
     s.connect("8.8.8.8:80").ok()?;
     let ip = s.local_addr().ok()?.ip();
@@ -300,19 +369,6 @@ fn lan_ip() -> Option<String> {
         None
     } else {
         Some(ip.to_string())
-    }
-}
-
-fn qr_svg(text: &str) -> String {
-    match qrcode::QrCode::with_error_correction_level(text, qrcode::EcLevel::M) {
-        Ok(c) => c
-            .render::<qrcode::render::svg::Color>()
-            .quiet_zone(false)
-            .min_dimensions(220, 220)
-            .dark_color(qrcode::render::svg::Color("#1d1d1f"))
-            .light_color(qrcode::render::svg::Color("#ffffff"))
-            .build(),
-        Err(_) => String::new(),
     }
 }
 
@@ -334,8 +390,17 @@ fn send_json(req: Request, v: serde_json::Value) {
     send(req, 200, "application/json; charset=utf-8", v.to_string());
 }
 
+fn read_json_body(req: &mut Request) -> serde_json::Value {
+    let mut body = String::new();
+    let _ = req.as_reader().take(64 * 1024).read_to_string(&mut body);
+    serde_json::from_str(&body).unwrap_or(serde_json::Value::Null)
+}
+
 fn header_val(req: &Request, name: &'static str) -> Option<String> {
-    req.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_string())
+    req.headers()
+        .iter()
+        .find(|h| h.field.equiv(name))
+        .map(|h| h.value.as_str().to_string())
 }
 
 fn pct_decode(s: &str, plus: bool) -> String {
@@ -345,7 +410,9 @@ fn pct_decode(s: &str, plus: bool) -> String {
     while i < b.len() {
         match b[i] {
             b'%' if i + 2 < b.len() => {
-                let h = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|x| u8::from_str_radix(x, 16).ok());
+                let h = std::str::from_utf8(&b[i + 1..i + 3])
+                    .ok()
+                    .and_then(|x| u8::from_str_radix(x, 16).ok());
                 if let Some(v) = h {
                     out.push(v);
                     i += 3;
@@ -382,37 +449,49 @@ fn parse_query(q: &str) -> HashMap<String, String> {
 }
 
 fn html_esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
-/// Admin pages: only from this PC, never through the Cloudflare tunnel.
+/// Local control API: strictly from 127.0.0.1, never through Cloudflare tunnel.
 fn is_local(req: &Request, port: u16) -> bool {
     let loop_ip = req.remote_addr().map(|a| a.ip().is_loopback()).unwrap_or(false);
-    let proxied = req.headers().iter().any(|h| h.field.equiv("Cf-Ray") || h.field.equiv("Cf-Connecting-Ip") || h.field.equiv("X-Forwarded-For"));
-    let host_ok = header_val(req, "Host").map(|h| h == format!("127.0.0.1:{}", port)).unwrap_or(false);
+    let proxied = req.headers().iter().any(|h| {
+        h.field.equiv("Cf-Ray") || h.field.equiv("Cf-Connecting-Ip") || h.field.equiv("X-Forwarded-For")
+    });
+    let host_ok = header_val(req, "Host")
+        .map(|h| h == format!("127.0.0.1:{}", port))
+        .unwrap_or(false);
     loop_ip && !proxied && host_ok
 }
 
 fn client_ip(req: &Request) -> String {
-    header_val(req, "Cf-Connecting-Ip").unwrap_or_else(|| req.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default())
+    header_val(req, "Cf-Connecting-Ip")
+        .unwrap_or_else(|| req.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default())
 }
 
 // ---------- routing ----------
 
-fn handle(st: &S, px: &Px, req: Request) {
+fn handle(st: &S, req: Request) {
     let raw = req.url().to_string();
     let (path, query) = match raw.split_once('?') {
         Some((a, b)) => (a.to_string(), b.to_string()),
         None => (raw.clone(), String::new()),
     };
     let q = parse_query(&query);
-    let segs: Vec<String> = path.split('/').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
+    let segs: Vec<String> = path
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect();
     let (token, admin, port) = {
         let s = st.lock().unwrap();
         (s.token.clone(), s.admin.clone(), s.port)
     };
     if segs.len() >= 2 && segs[0] == "a" && segs[1] == admin && is_local(&req, port) {
-        return admin_route(st, px, req, &segs[2..], &q);
+        return admin_route(st, req, &segs[2..], &q);
     }
     if segs.len() == 1 && segs[0] == "__ping" {
         return send(req, 200, "text/plain", "qrshare".into());
@@ -440,18 +519,40 @@ fn phone_route(st: &S, req: Request, segs: &[String], q: &HashMap<String, String
             let v = {
                 let mut s = st.lock().unwrap();
                 s.clients.insert(ip, Instant::now());
-                let items: Vec<_> = s.items.iter().map(|i| json!({"id": i.id, "name": if i.dir { format!("{}.zip", i.name) } else { i.name.clone() }, "size": i.size, "dir": i.dir})).collect();
+                let items: Vec<_> = s
+                    .items
+                    .iter()
+                    .map(|i| {
+                        json!({
+                            "id": i.id,
+                            "name": if i.dir { format!("{}.zip", i.name) } else { i.name.clone() },
+                            "size": i.size,
+                            "dir": i.dir
+                        })
+                    })
+                    .collect();
                 json!({"pc": s.pc, "items": items})
             };
             send_json(req, v);
         }
         ["f", id, ..] => {
             let id: u32 = id.parse().unwrap_or(0);
-            let it = st.lock().unwrap().items.iter().find(|i| i.id == id).map(|i| (i.path.clone(), i.name.clone(), i.dir));
+            let it = st
+                .lock()
+                .unwrap()
+                .items
+                .iter()
+                .find(|i| i.id == id)
+                .map(|i| (i.path.clone(), i.name.clone(), i.dir));
             match it {
                 Some((p, n, true)) => serve_zip(req, p, n),
                 Some((p, n, false)) => serve_file(req, &p, &n),
-                None => send(req, 404, "text/plain; charset=utf-8", "File đã bị gỡ khỏi danh sách / File was removed from the list".into()),
+                None => send(
+                    req,
+                    404,
+                    "text/plain; charset=utf-8",
+                    "File đã bị gỡ khỏi danh sách / File was removed from the list".into(),
+                ),
             }
         }
         ["up"] => upload(st, req, q),
@@ -460,7 +561,10 @@ fn phone_route(st: &S, req: Request, segs: &[String], q: &HashMap<String, String
 }
 
 fn disposition(name: &str) -> String {
-    let ascii: String = name.chars().map(|c| if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' { c } else { '_' }).collect();
+    let ascii: String = name
+        .chars()
+        .map(|c| if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' { c } else { '_' })
+        .collect();
     format!("attachment; filename=\"{}\"; filename*=UTF-8''{}", ascii, pct_encode(name))
 }
 
@@ -480,7 +584,11 @@ fn parse_range(h: Option<String>, len: u64) -> Result<Option<(u64, u64)>, ()> {
         (len.saturating_sub(n), len - 1)
     } else {
         let s: u64 = a.parse().map_err(|_| ())?;
-        let e: u64 = if b.is_empty() { len - 1 } else { b.parse::<u64>().map_err(|_| ())?.min(len - 1) };
+        let e: u64 = if b.is_empty() {
+            len - 1
+        } else {
+            b.parse::<u64>().map_err(|_| ())?.min(len - 1)
+        };
         (s, e)
     };
     if s > e || s >= len {
@@ -491,7 +599,12 @@ fn parse_range(h: Option<String>, len: u64) -> Result<Option<(u64, u64)>, ()> {
 
 fn serve_file(req: Request, path: &Path, name: &str) {
     let Ok(mut f) = File::open(path) else {
-        return send(req, 404, "text/plain; charset=utf-8", "Không mở được file trên máy tính / Cannot open the file on the computer".into());
+        return send(
+            req,
+            404,
+            "text/plain; charset=utf-8",
+            "Không mở được file trên máy tính / Cannot open the file on the computer".into(),
+        );
     };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     let mut headers = vec![
@@ -558,7 +671,10 @@ fn zip_walk<W: Write>(dir: &Path, prefix: &str, z: &mut zipstream::ZipStream<W>)
 
 fn sanitize(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
-    let mut s: String = base.chars().filter(|c| !c.is_control() && !"<>:\"/\\|?*".contains(*c)).collect();
+    let mut s: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !"<>:\"/\\|?*".contains(*c))
+        .collect();
     s = s.trim().trim_end_matches(['.', ' ']).to_string();
     if s.chars().count() > 150 {
         s = s.chars().rev().take(150).collect::<Vec<_>>().into_iter().rev().collect();
@@ -612,7 +728,18 @@ fn upload(st: &S, mut req: Request, q: &HashMap<String, String>) {
         let rd = s.recv_dir.clone();
         if !s.ups.contains_key(&id) {
             let part = rd.join(format!(".{}.qrpart", id));
-            s.ups.insert(id.clone(), Up { name, total, got: 0, done: false, part, fin: None, offs: HashSet::new() });
+            s.ups.insert(
+                id.clone(),
+                Up {
+                    name,
+                    total,
+                    got: 0,
+                    done: false,
+                    part,
+                    fin: None,
+                    offs: HashSet::new(),
+                },
+            );
             s.ups_order.push(id.clone());
         }
         let up = s.ups.get(&id).unwrap();
@@ -667,49 +794,47 @@ fn upload(st: &S, mut req: Request, q: &HashMap<String, String>) {
     send_json(req, json!({"ok": true, "done": done}));
 }
 
-fn admin_route(st: &S, px: &Px, req: Request, segs: &[String], q: &HashMap<String, String>) {
+pub(crate) fn spawn_remote_viewer(payload: ViewerLaunchPayload) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let json = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+    let mut child = Command::new(exe)
+        .arg("--remote-viewer")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(json.as_bytes());
+    }
+    Ok(())
+}
+
+fn admin_route(st: &S, mut req: Request, segs: &[String], q: &HashMap<String, String>) {
     let segs: Vec<&str> = segs.iter().map(|s| s.as_str()).collect();
-    match segs.as_slice() {
-        [] => return send(req, 200, "text/html; charset=utf-8", APP_HTML.into()),
-        ["state"] => return send_json(req, state_json(st)),
-        _ => {}
+    if segs.as_slice() == ["state"] {
+        return send_json(req, state_json(st));
     }
     if req.method() != &Method::Post {
         return send(req, 405, "text/plain", "POST".into());
     }
     match segs.as_slice() {
-        ["pick"] => {
-            let k: &'static str = match q.get("kind").map(|s| s.as_str()) {
-                Some("dir") => "dir",
-                Some("recv") => "recv",
-                _ => "files",
-            };
-            let _ = px.lock().unwrap().send_event(UserEvent::Pick(k));
-        }
         ["remove"] => {
             let id: u32 = q.get("id").and_then(|v| v.parse().ok()).unwrap_or(0);
             st.lock().unwrap().items.retain(|i| i.id != id);
         }
         ["clear"] => st.lock().unwrap().items.clear(),
-        ["lang"] => st.lock().unwrap().lang = if q.get("v").map(|v| v == "en").unwrap_or(false) { "en".into() } else { "vi".into() },
+        ["lang"] => {
+            st.lock().unwrap().lang = if q.get("v").map(|v| v == "en").unwrap_or(false) {
+                "en".into()
+            } else {
+                "vi".into()
+            };
+        }
         #[cfg(feature = "devtest")]
         ["devadd"] => add_paths(st, vec![PathBuf::from(q.get("p").cloned().unwrap_or_default())]),
-        ["clearups"] => {
-            let mut s = st.lock().unwrap();
-            let done: Vec<String> = s.ups.iter().filter(|(_, u)| u.done).map(|(k, _)| k.clone()).collect();
-            for k in done {
-                s.ups.remove(&k);
-            }
-            let St { ups, ups_order, .. } = &mut *s;
-            ups_order.retain(|k| ups.contains_key(k));
-        }
-        ["newlink"] => {
-            let t = rand_str(12);
-            let _ = fs::write(data_dir().join("token.txt"), &t);
-            let mut s = st.lock().unwrap();
-            s.token = t;
-            s.clients.clear();
-        }
+        ["clearups"] => clear_done_uploads(st),
+        ["newlink"] => new_share_link(st),
         ["tunnel"] => {
             if q.get("on").map(|v| v == "1").unwrap_or(false) {
                 tunnel_start(st);
@@ -717,16 +842,131 @@ fn admin_route(st: &S, px: &Px, req: Request, segs: &[String], q: &HashMap<Strin
                 tunnel_stop(st);
             }
         }
-        ["open"] => {
+        ["open"] => open_recv_target(st, q.get("id").map(|s| s.as_str())),
+        ["remote", "enable"] => {
+            let mut s = st.lock().unwrap();
+            if !s.remote.manually_stopped {
+                s.remote.ensure_host_started();
+            }
+        }
+        ["remote", "toggle"] => {
+            let on = q.get("on").map(|v| v == "1").unwrap_or(false);
+            let mut s = st.lock().unwrap();
+            if on {
+                s.remote.manually_stopped = false;
+                s.remote.ensure_host_started();
+            } else {
+                s.remote.manually_stopped = true;
+                s.remote.stop_host();
+            }
+        }
+        ["remote", "newpass"] => {
+            let mut s = st.lock().unwrap();
+            s.remote.password = random_pass6();
+            s.remote.cfg.fixed_password = None;
+            s.remote.save_cfg();
+            let pass = s.remote.password.clone();
+            let url = s.remote.cfg.custom_server_url.clone();
+            let udp = s.remote.cfg.host_udp_port;
+            if let Some(ref h) = s.remote.host {
+                h.update_credentials(pass, url, udp);
+            }
+        }
+        ["remote", "disconnect"] => {
             let s = st.lock().unwrap();
-            match q.get("id").and_then(|id| s.ups.get(id)).and_then(|u| u.fin.clone()) {
-                Some(f) => {
-                    let _ = Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", f.display())).spawn();
+            if let Some(ref h) = s.remote.host {
+                h.disconnect_active_viewer();
+            }
+        }
+        ["remote", "preset"] => {
+            let v: u8 = q.get("v").and_then(|x| x.parse().ok()).unwrap_or(0).min(4);
+            let mut s = st.lock().unwrap();
+            s.remote.cfg.default_preset = v;
+            s.remote.save_cfg();
+        }
+        ["remote", "remove_peer"] => {
+            let id = normalize_id9(q.get("id").map(|v| v.as_str()).unwrap_or(""));
+            let mut s = st.lock().unwrap();
+            s.remote.cfg.remove_peer(&id);
+            s.remote.cfg_mtime = RemoteConfig::mtime();
+        }
+        ["remote", "smartpaste"] => {
+            let clip = remote::input::get_clipboard_text().unwrap_or_default();
+            let (id, pass) = remote::parse_smart_credentials(&clip);
+            return send_json(
+                req,
+                json!({
+                    "ok": true,
+                    "id9": id.as_deref().map(format_id9),
+                    "password": pass
+                }),
+            );
+        }
+        ["remote", "settings"] => {
+            let body = read_json_body(&mut req);
+            let mut s = st.lock().unwrap();
+            let use_fixed = body["useFixedPass"].as_bool().unwrap_or(false);
+            let fixed_val = body["fixedPassword"].as_str().unwrap_or("").trim().to_string();
+            if use_fixed && fixed_val.len() >= 4 {
+                s.remote.cfg.fixed_password = Some(fixed_val.clone());
+                s.remote.password = fixed_val;
+            } else {
+                s.remote.cfg.fixed_password = None;
+                if s.remote.password.trim().is_empty() {
+                    s.remote.password = random_pass6();
                 }
-                None => {
-                    let _ = fs::create_dir_all(&s.recv_dir);
-                    let _ = Command::new("explorer.exe").arg(&s.recv_dir).spawn();
+            }
+            if let Some(srv) = body["customServerUrl"].as_str() {
+                s.remote.cfg.custom_server_url = srv.trim().to_string();
+            }
+            if let Some(p) = body["hostUdpPort"].as_u64() {
+                s.remote.cfg.host_udp_port = p as u16;
+            } else if let Some(ps) = body["hostUdpPort"].as_str() {
+                s.remote.cfg.host_udp_port = ps.trim().parse::<u16>().unwrap_or(0);
+            }
+            if let Some(sh) = body["sharpenText"].as_bool() {
+                s.remote.cfg.sharpen_text = sh;
+            }
+            if let Some(ah) = body["autoHost"].as_bool() {
+                s.remote.cfg.auto_host = ah;
+            }
+            s.remote.save_cfg();
+            let pass = s.remote.password.clone();
+            let url = s.remote.cfg.custom_server_url.clone();
+            let udp = s.remote.cfg.host_udp_port;
+            if let Some(ref h) = s.remote.host {
+                h.update_credentials(pass, url, udp);
+            }
+        }
+        ["remote", "connect"] => {
+            let body = read_json_body(&mut req);
+            let id9 = normalize_id9(body["id9"].as_str().unwrap_or(""));
+            let password = body["password"].as_str().unwrap_or("").trim().to_string();
+            if id9.len() != 9 || password.is_empty() {
+                return send_json(req, json!({"ok": false, "error": "invalid_creds"}));
+            }
+            let payload = {
+                let mut s = st.lock().unwrap();
+                let preset = body["preset"]
+                    .as_u64()
+                    .map(|p| (p as u8).min(4))
+                    .unwrap_or(s.remote.cfg.default_preset);
+                if preset != s.remote.cfg.default_preset {
+                    s.remote.cfg.default_preset = preset;
+                    s.remote.save_cfg();
                 }
+                ViewerLaunchPayload {
+                    id9,
+                    password,
+                    custom_server_url: s.remote.cfg.custom_server_url.clone(),
+                    preset,
+                    sharpen_text: s.remote.cfg.sharpen_text,
+                    lang: s.lang.clone(),
+                }
+            };
+            match spawn_remote_viewer(payload) {
+                Ok(()) => return send_json(req, json!({"ok": true})),
+                Err(e) => return send_json(req, json!({"ok": false, "error": e})),
             }
         }
         _ => return send(req, 404, "text/plain", "not found".into()),
@@ -737,6 +977,7 @@ fn admin_route(st: &S, px: &Px, req: Request, segs: &[String], q: &HashMap<Strin
 fn state_json(st: &S) -> serde_json::Value {
     let ip = lan_ip();
     let mut s = st.lock().unwrap();
+    s.remote.sync_from_disk_if_newer();
     let lan = ip.map(|ip| format!("http://{}:{}/{}/", ip, s.port, s.token));
     let (tun, net, msg) = match &s.tun {
         Tun::Off => ("off", None, String::new()),
@@ -746,19 +987,79 @@ fn state_json(st: &S) -> serde_json::Value {
         Tun::Err(m) => ("err", None, m.clone()),
     };
     s.clients.retain(|_, t| t.elapsed() < Duration::from_secs(10));
-    let items: Vec<_> = s.items.iter().map(|i| json!({"id": i.id, "name": i.name, "size": i.size, "dir": i.dir})).collect();
+    let items: Vec<_> = s
+        .items
+        .iter()
+        .map(|i| json!({"id": i.id, "name": i.name, "size": i.size, "dir": i.dir}))
+        .collect();
     let ups: Vec<_> = s
         .ups_order
         .iter()
         .rev()
-        .filter_map(|k| s.ups.get(k).map(|u| json!({"id": k, "name": u.fin.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or(u.name.clone()), "total": u.total, "got": u.got, "done": u.done})))
+        .filter_map(|k| {
+            s.ups.get(k).map(|u| {
+                json!({
+                    "id": k,
+                    "name": u.fin.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or(u.name.clone()),
+                    "total": u.total,
+                    "got": u.got,
+                    "done": u.done
+                })
+            })
+        })
         .collect();
+
+    let host_on = s.remote.host.is_some();
+    let snap = s
+        .remote
+        .host
+        .as_ref()
+        .map(|h| h.snapshot())
+        .unwrap_or_default();
+    let recent: Vec<_> = s
+        .remote
+        .cfg
+        .recent_peers
+        .iter()
+        .map(|p| {
+            json!({
+                "id9": p.id9,
+                "id9Fmt": format_id9(&p.id9),
+                "label": p.label,
+            })
+        })
+        .collect();
+    let fixed_pw = s.remote.cfg.fixed_password.clone().unwrap_or_default();
+    let remote_val = json!({
+        "id9": s.remote.cfg.my_id9,
+        "id9Fmt": format_id9(&s.remote.cfg.my_id9),
+        "password": s.remote.password,
+        "hasFixedPass": !fixed_pw.trim().is_empty(),
+        "fixedPassword": fixed_pw,
+        "customServerUrl": s.remote.cfg.custom_server_url,
+        "hostUdpPort": s.remote.cfg.host_udp_port,
+        "defaultPreset": s.remote.cfg.default_preset,
+        "sharpenText": s.remote.cfg.sharpen_text,
+        "autoHost": s.remote.cfg.auto_host,
+        "hostOn": host_on,
+        "connected": host_on && snap.connected,
+        "viewerName": snap.viewer_name,
+        "linkLabel": snap.link_label,
+        "encoderName": snap.encoder_name,
+        "fps": snap.fps,
+        "kbps": snap.kbps,
+        "statusText": snap.status_text,
+        "logs": snap.logs,
+        "recentPeers": recent,
+    });
+
     json!({
-        "lan": lan, "lanQr": lan.as_deref().map(qr_svg),
-        "tun": tun, "net": net, "netQr": net.as_deref().map(qr_svg), "tunMsg": msg,
+        "lan": lan,
+        "tun": tun, "net": net, "tunMsg": msg,
         "items": items, "ups": ups,
         "recvDir": s.recv_dir.display().to_string(),
         "clients": s.clients.len(), "pc": s.pc,
+        "remote": remote_val,
     })
 }
 
@@ -775,10 +1076,16 @@ fn set_tun(st: &S, gen: u64, t: Tun) -> bool {
 
 fn ensure_cloudflared(st: &S, gen: u64) -> Result<PathBuf, String> {
     let mut cands = vec![data_dir().join("cloudflared.exe")];
-    if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+    if let Some(d) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|p| p.to_path_buf()))
+    {
         cands.insert(0, d.join("cloudflared.exe"));
     }
-    if let Some(p) = cands.iter().find(|p| p.metadata().map(|m| m.len() > 1_000_000).unwrap_or(false)) {
+    if let Some(p) = cands
+        .iter()
+        .find(|p| p.metadata().map(|m| m.len() > 1_000_000).unwrap_or(false))
+    {
         return Ok(p.clone());
     }
     set_tun(st, gen, Tun::Downloading);
@@ -803,13 +1110,13 @@ fn ensure_cloudflared(st: &S, gen: u64) -> Result<PathBuf, String> {
 fn find_url(line: &str) -> Option<String> {
     let i = line.find("https://")?;
     let rest = &line[i..];
-    let end = rest.find(|c: char| c.is_whitespace() || c == '|').unwrap_or(rest.len());
+    let end = rest
+        .find(|c: char| c.is_whitespace() || c == '|')
+        .unwrap_or(rest.len());
     let u = rest[..end].trim_end_matches('/');
     (u.ends_with(".trycloudflare.com") && !u.starts_with("https://api.")).then(|| u.to_string())
 }
 
-/// Show the QR only once the public link really answers,
-/// so a phone never caches "domain not found".
 fn announce(st: &S, gen: u64, url: String) {
     let st = st.clone();
     std::thread::spawn(move || {
@@ -828,7 +1135,18 @@ fn announce(st: &S, gen: u64, url: String) {
 
 fn api_post(path: &str, body: &serde_json::Value) -> Option<(u16, serde_json::Value)> {
     let out = Command::new("curl.exe")
-        .args(["-s", "--max-time", "25", "-X", "POST", "-H", "content-type: application/json", "-w", "\n%{http_code}", "-d"])
+        .args([
+            "-s",
+            "--max-time",
+            "25",
+            "-X",
+            "POST",
+            "-H",
+            "content-type: application/json",
+            "-w",
+            "\n%{http_code}",
+            "-d",
+        ])
         .arg(body.to_string())
         .arg(format!("{}/{}", API, path))
         .creation_flags(NO_WIN)
@@ -839,13 +1157,16 @@ fn api_post(path: &str, body: &serde_json::Value) -> Option<(u16, serde_json::Va
     Some((code.trim().parse().ok()?, serde_json::from_str(json).ok()?))
 }
 
-/// Returns (public url, tunnel token) for this PC's fixed link.
 fn fixed_link(port: u16) -> Option<(String, String)> {
     let f = data_dir().join("device.json");
-    let saved: Option<serde_json::Value> = fs::read_to_string(&f).ok().and_then(|s| serde_json::from_str(&s).ok());
+    let saved: Option<serde_json::Value> = fs::read_to_string(&f)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok());
     if let Some(d) = &saved {
         match api_post("token", &json!({"id": d["id"], "secret": d["secret"], "port": port})) {
-            Some((200, v)) => return Some((v["url"].as_str()?.to_string(), v["token"].as_str()?.to_string())),
+            Some((200, v)) => {
+                return Some((v["url"].as_str()?.to_string(), v["token"].as_str()?.to_string()))
+            }
             Some((410, _)) => {
                 let _ = fs::remove_file(&f);
             }
@@ -871,7 +1192,7 @@ fn probe(base: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn tunnel_start(st: &S) {
+pub(crate) fn tunnel_start(st: &S) {
     let (gen, port) = {
         let mut s = st.lock().unwrap();
         if matches!(s.tun, Tun::On(_) | Tun::Starting | Tun::Downloading) {
@@ -890,7 +1211,6 @@ fn tunnel_start(st: &S) {
                 return;
             }
         };
-        // Fixed link <sub>.qrshare.site; if the server is unreachable, fall back to a quick link.
         let fixed = fixed_link(port);
         for _ in 0..3 {
             if !set_tun(&st, gen, Tun::Starting) {
@@ -906,11 +1226,15 @@ fn tunnel_start(st: &S) {
                     cmd.args(["--url", &format!("http://127.0.0.1:{}", port)]);
                 }
             }
-            let child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).creation_flags(NO_WIN).spawn();
+            let child = cmd
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .creation_flags(NO_WIN)
+                .spawn();
             let mut child = match child {
                 Ok(c) => c,
-                Err(e) => {
-                    let _ = e;
+                Err(_) => {
                     set_tun(&st, gen, Tun::Err("run_fail".into()));
                     return;
                 }
@@ -950,11 +1274,224 @@ fn tunnel_start(st: &S) {
     });
 }
 
-fn tunnel_stop(st: &S) {
+pub(crate) fn tunnel_stop(st: &S) {
     let mut s = st.lock().unwrap();
     s.tun_gen += 1;
     s.tun = Tun::Off;
     if let Some(mut c) = s.tun_child.take() {
         let _ = c.kill();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remote;
+    use super::remote::crypto::{random_id9, random_pass6, EphemeralKeypair};
+    use super::remote::protocol::*;
+    use std::collections::{HashSet, VecDeque};
+    use std::net::UdpSocket;
+    use std::time::{Duration, Instant};
+    use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
+
+    #[test]
+    fn smart_paste_credentials_parser_works() {
+        assert_eq!(
+            remote::parse_smart_credentials("QR Share Remote ID: 362 099 574 | Pass: 135249"),
+            (Some("362099574".to_string()), Some("135249".to_string()))
+        );
+        assert_eq!(
+            remote::parse_smart_credentials("VoltDesk ID: 362 099 574 | Pass: 135249"),
+            (Some("362099574".to_string()), Some("135249".to_string()))
+        );
+        assert_eq!(
+            remote::parse_smart_credentials("362 099 574\nmyPass99"),
+            (Some("362099574".to_string()), Some("myPass99".to_string()))
+        );
+        assert_eq!(
+            remote::parse_smart_credentials("362099574 / 761946"),
+            (Some("362099574".to_string()), Some("761946".to_string()))
+        );
+        assert_eq!(
+            remote::parse_smart_credentials("362 099 574"),
+            (Some("362099574".to_string()), None)
+        );
+        assert_eq!(
+            remote::parse_smart_credentials("135249"),
+            (None, Some("135249".to_string()))
+        );
+    }
+
+    #[test]
+    fn dxgi_h264_hardware_encode_decode_benchmark() {
+        unsafe {
+            timeBeginPeriod(1);
+        }
+        let mut cap = remote::capture::ScreenCapturer::new(0).expect("ScreenCapturer init");
+        cap.capture(50, true).expect("Initial capture");
+        let sw = cap.width();
+        let sh = cap.height();
+        let ew = 1920usize.min(sw) & !1;
+        let eh = ((sh * ew / sw).min(1080)) & !1;
+
+        let mut encoder = remote::h264::H264Encoder::new(ew as u32, eh as u32, 30, 7_000_000).expect("H264Encoder init");
+        let mut decoder = remote::h264::H264Decoder::new(ew as u32, eh as u32).expect("H264Decoder init");
+        let mut nv12 = Vec::new();
+        let mut encoded_frames = 0usize;
+        let mut decoded_frames = 0usize;
+        let mut last_pixels = 0usize;
+
+        for i in 0..20 {
+            let _ = cap.capture(0, true);
+            remote::color::bgra_to_nv12(cap.frame_bgra(), sw * 4, sw, sh, ew, eh, &mut nv12);
+            if let Some(enc) = encoder.encode_nv12(&nv12, i == 0).expect("encode_nv12") {
+                encoded_frames += 1;
+                if let Some(dec) = decoder.decode(&enc.data, ew, eh).expect("decode") {
+                    let img = remote::color::nv12_to_color_image(
+                        &dec.data,
+                        dec.stride,
+                        dec.uv_offset_rows,
+                        dec.width,
+                        dec.height,
+                        true,
+                    );
+                    last_pixels = img.pixels.len();
+                    decoded_frames += 1;
+                }
+            }
+        }
+        unsafe {
+            timeEndPeriod(1);
+        }
+        println!("H.264 GPU Benchmark ({}x{} via '{}'): enc={}/20, dec={}/20", ew, eh, encoder.name, encoded_frames, decoded_frames);
+        assert!(encoded_frames >= 15);
+        assert!(decoded_frames >= 15);
+        assert_eq!(last_pixels, ew * eh);
+    }
+
+    #[test]
+    fn stress_test_encrypted_input_dedup_and_anti_stuck() {
+        let host_kp = EphemeralKeypair::generate();
+        let viewer_kp = EphemeralKeypair::generate();
+        let host_cipher = host_kp.derive_session_cipher(&viewer_kp.public, b"stress-input", true);
+        let viewer_cipher = viewer_kp.derive_session_cipher(&host_kp.public, b"stress-input", false);
+
+        let host_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let viewer_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        remote::transport::tune_udp_socket(&host_sock);
+        remote::transport::tune_udp_socket(&viewer_sock);
+        let host_addr = host_sock.local_addr().unwrap();
+        host_sock.set_read_timeout(Some(Duration::from_millis(250))).unwrap();
+
+        let mut seq = 1u32;
+        for i in 0..200u32 {
+            let wire = viewer_cipher
+                .encrypt_packet(&build_mouse_move(((i * 131) % 65536) as u16, ((i * 257) % 65536) as u16))
+                .unwrap();
+            viewer_sock.send_to(&wire, host_addr).unwrap();
+        }
+        for i in 0..40u32 {
+            let pkt = build_mouse_button(seq, (i % 5) as u8, (i % 2) == 0, 1000, 2000);
+            seq += 1;
+            viewer_sock.send_to(&viewer_cipher.encrypt_packet(&pkt).unwrap(), host_addr).unwrap();
+            viewer_sock.send_to(&viewer_cipher.encrypt_packet(&pkt).unwrap(), host_addr).unwrap();
+        }
+        for &vk in &[0x11u16, 0x43u16] {
+            let pkt = build_key_event(seq, vk, 0, false, false);
+            seq += 1;
+            viewer_sock.send_to(&viewer_cipher.encrypt_packet(&pkt).unwrap(), host_addr).unwrap();
+            viewer_sock.send_to(&viewer_cipher.encrypt_packet(&pkt).unwrap(), host_addr).unwrap();
+        }
+
+        let mut seen: VecDeque<u32> = VecDeque::with_capacity(256);
+        let mut moves = 0usize;
+        let mut buttons = 0usize;
+        let mut held_vks: HashSet<u16> = HashSet::new();
+        let mut buf = [0u8; 2048];
+
+        while let Ok((n, _)) = host_sock.recv_from(&mut buf) {
+            let (_, plain) = host_cipher.decrypt_packet(&buf[..n]).expect("valid AEAD");
+            match plain[0] {
+                OP_MOUSE_MOVE => moves += 1,
+                OP_MOUSE_BUTTON => {
+                    let s = u32::from_le_bytes([plain[1], plain[2], plain[3], plain[4]]);
+                    if !seen.contains(&s) {
+                        seen.push_back(s);
+                        buttons += 1;
+                    }
+                }
+                OP_KEY_EVENT => {
+                    let s = u32::from_le_bytes([plain[1], plain[2], plain[3], plain[4]]);
+                    if !seen.contains(&s) {
+                        seen.push_back(s);
+                        let vk = u16::from_le_bytes([plain[5], plain[6]]);
+                        if (plain[9] & KEY_FLAG_UP) != 0 {
+                            held_vks.remove(&vk);
+                        } else {
+                            held_vks.insert(vk);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(moves, 200);
+        assert_eq!(buttons, 40);
+        assert!(held_vks.contains(&0x11) && held_vks.contains(&0x43));
+    }
+
+    #[test]
+    fn e2e_host_viewer_p2p_h264_streaming_works() {
+        let id9 = random_id9();
+        let pass = random_pass6();
+
+        let host = remote::host::HostController::start(
+            id9.clone(),
+            pass.clone(),
+            "http://127.0.0.1:1".to_string(),
+            0,
+        );
+        std::thread::sleep(Duration::from_millis(150));
+
+        let viewer = remote::viewer::ViewerSession::connect(
+            id9,
+            pass,
+            "http://127.0.0.1:1".to_string(),
+            Some((0, 1920, 30, 7000)),
+            true,
+            false,
+            eframe::egui::Context::default(),
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut received_frames = 0usize;
+        let mut last_dims = (0usize, 0usize);
+        let mut switched_720 = false;
+
+        while Instant::now() < deadline && received_frames < 8 {
+            if let Some(frame) = viewer.take_latest_frame() {
+                received_frames += 1;
+                last_dims = (frame.width, frame.height);
+                if received_frames == 3 && !switched_720 {
+                    viewer.send_config(0, 1280, 30, 3200);
+                    switched_720 = true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let vtel = viewer.telemetry();
+        let hsnap = host.snapshot();
+        println!(
+            "E2E Remote P2P Test: link='{}', encoder='{}', frames={}, last_dims={}x{}, host_connected={}",
+            vtel.link_label, vtel.encoder_name, received_frames, last_dims.0, last_dims.1, hsnap.connected
+        );
+
+        viewer.disconnect();
+        host.disconnect_active_viewer();
+        drop(viewer);
+        drop(host);
+
+        assert!(received_frames >= 5, "got {} frames (status: {})", received_frames, vtel.status_message);
+        assert!(last_dims.0 >= 640 && last_dims.1 >= 360);
     }
 }
