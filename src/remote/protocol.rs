@@ -23,6 +23,8 @@ pub const OP_PING: u8 = 0x16;
 pub const OP_CLIPBOARD_CLIENT: u8 = 0x17;
 pub const OP_SPECIAL_ACTION: u8 = 0x18;
 pub const OP_KEEPALIVE: u8 = 0x19;
+/// Unicode text typed on the viewer (e.g. Android soft keyboard, Vietnamese): [op, seq u32 LE, utf8...]
+pub const OP_TEXT_INPUT: u8 = 0x1A;
 
 // Special actions
 pub const ACTION_TASK_MANAGER: u8 = 1;
@@ -183,6 +185,16 @@ pub fn build_special_action(seq: u32, action: u8) -> Vec<u8> {
     b.push(OP_SPECIAL_ACTION);
     b.extend_from_slice(&seq.to_le_bytes());
     b.push(action);
+    b
+}
+
+#[allow(dead_code)]
+pub fn build_text_input(seq: u32, text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let mut b = Vec::with_capacity(5 + bytes.len());
+    b.push(OP_TEXT_INPUT);
+    b.extend_from_slice(&seq.to_le_bytes());
+    b.extend_from_slice(bytes);
     b
 }
 

@@ -841,6 +841,15 @@ fn host_input_receive_loop(
                 }
                 input::key_event(vk, scan, is_up, (flags & KEY_FLAG_EXTENDED) != 0);
             }
+            OP_TEXT_INPUT if plain.len() > 5 => {
+                let seq = u32::from_le_bytes([plain[1], plain[2], plain[3], plain[4]]);
+                if is_duplicate_seq(&mut seen_input_seqs, seq) {
+                    continue;
+                }
+                if let Ok(txt) = std::str::from_utf8(&plain[5..]) {
+                    input::type_unicode_text(txt);
+                }
+            }
             OP_SET_CONFIG if plain.len() >= 7 => {
                 let mon_idx = (plain[1] as i8) as i32;
                 let max_w = u16::from_le_bytes([plain[2], plain[3]]) as u32;

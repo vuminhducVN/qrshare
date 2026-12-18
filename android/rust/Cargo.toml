@@ -1,0 +1,28 @@
+[package]
+name = "qrshare_android"
+version = "1.0.0"
+edition = "2021"
+
+# Android viewer core: reuses ../../src/remote (crypto, protocol, signaling, NAT traversal)
+# exactly as the PC app, so phone <-> PC is always wire-compatible.
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = "1.0"
+base64 = "0.22"
+chacha20poly1305 = "0.10"
+rand = "0.8"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+ureq = { version = "2.10", default-features = false, features = ["tls", "json"] }
+x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+jni = "0.21"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

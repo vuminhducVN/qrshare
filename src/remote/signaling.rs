@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_os = "android"))]
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -303,20 +304,27 @@ pub fn wait_for_wan_answer(
     None
 }
 
-fn build_http_agent(timeout_secs: u64) -> Result<ureq::Agent> {
+#[cfg(not(target_os = "android"))]
+fn tls_agent_builder() -> Result<ureq::AgentBuilder> {
     let tls = native_tls::TlsConnector::new()
         .map_err(|e| anyhow!("Windows TLS init failed: {}", e))?;
-    Ok(ureq::AgentBuilder::new()
-        .tls_connector(Arc::new(tls))
+    Ok(ureq::AgentBuilder::new().tls_connector(Arc::new(tls)))
+}
+
+/// Android: ureq's built-in rustls (no OpenSSL on the phone).
+#[cfg(target_os = "android")]
+fn tls_agent_builder() -> Result<ureq::AgentBuilder> {
+    Ok(ureq::AgentBuilder::new())
+}
+
+fn build_http_agent(timeout_secs: u64) -> Result<ureq::Agent> {
+    Ok(tls_agent_builder()?
         .timeout(Duration::from_secs(timeout_secs))
         .build())
 }
 
 fn build_streaming_agent(read_timeout_secs: u64) -> Result<ureq::Agent> {
-    let tls = native_tls::TlsConnector::new()
-        .map_err(|e| anyhow!("Windows TLS init failed: {}", e))?;
-    Ok(ureq::AgentBuilder::new()
-        .tls_connector(Arc::new(tls))
+    Ok(tls_agent_builder()?
         .timeout_connect(Duration::from_secs(8))
         .timeout_read(Duration::from_secs(read_timeout_secs))
         .build())

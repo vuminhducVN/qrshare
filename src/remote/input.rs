@@ -8,7 +8,7 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_ABSOLUTE,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSEEVENTF_ABSOLUTE,
     MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
     MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
     MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
@@ -157,6 +157,45 @@ pub fn key_event(vk: u16, scan: u16, is_up: bool, is_extended: bool) {
     };
     unsafe {
         SendInput(&[inp], size_of::<INPUT>() as i32);
+    }
+}
+
+/// Types arbitrary Unicode text (Vietnamese, emoji...) independent of the host keyboard layout.
+pub fn type_unicode_text(text: &str) {
+    let mut inputs: Vec<INPUT> = Vec::with_capacity(text.len() * 4);
+    for unit in text.encode_utf16() {
+        if unit == b'\n' as u16 || unit == b'\r' as u16 {
+            if unit == b'\n' as u16 {
+                key_event(0x0D, 0, false, false);
+                key_event(0x0D, 0, true, false);
+            }
+            continue;
+        }
+        for up in [false, true] {
+            let mut flags = KEYEVENTF_UNICODE;
+            if up {
+                flags |= KEYEVENTF_KEYUP;
+            }
+            inputs.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(0),
+                        wScan: unit,
+                        dwFlags: flags,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            });
+        }
+        if inputs.len() >= 64 {
+            unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+            inputs.clear();
+        }
+    }
+    if !inputs.is_empty() {
+        unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
     }
 }
 
