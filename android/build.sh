@@ -21,6 +21,9 @@ TC=""; rustup toolchain list 2>/dev/null | grep -q "stable-x86_64-pc-windows-msv
 
 # arm64-v8a = phones; x86_64 = emulators (MuMu, LDPlayer...) and Chromebooks.
 echo "[1] Rust core (arm64-v8a + x86_64)"
+# Keep the builder's user name and folders out of the published file.
+WHOME=$(cygpath -w "$HOME" 2>/dev/null || echo "$HOME")
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$WHOME=~"$'\x1f'"--remap-path-prefix=${WHOME//\\//}=~"
 (cd rust && CARGO_TARGET_DIR=$TGT cargo $TC ndk -t arm64-v8a -t x86_64 -P 26 build --release)
 
 echo "[2] aapt2 + javac + d8"

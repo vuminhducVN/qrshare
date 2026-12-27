@@ -11,6 +11,7 @@
 mod remote {
     pub mod crypto;
     pub mod protocol;
+    pub mod reliable;
     pub mod signaling;
     pub mod stun;
     pub mod transport;
@@ -68,7 +69,7 @@ pub extern "system" fn Java_site_qrshare_remote_Native_connect(
         password,
         server,
         device_name,
-        (0, max_width.clamp(640, 3840) as u16, fps.clamp(15, 60) as u8, kbps.clamp(800, 15000) as u16),
+        (0, max_width.clamp(-3840, 3840), fps.clamp(15, 60) as u8, kbps.clamp(0, 25000) as u16),
         english == JNI_TRUE,
     );
     Box::into_raw(Box::new(s)) as jlong
@@ -139,9 +140,9 @@ pub extern "system" fn Java_site_qrshare_remote_Native_config(
     with_session(h, |s| {
         s.config(
             monitor as i8,
-            max_width.clamp(640, 3840) as u16,
+            max_width.clamp(-3840, 3840),
             fps.clamp(15, 60) as u8,
-            kbps.clamp(800, 15000) as u16,
+            kbps.clamp(0, 25000) as u16,
         )
     });
 }

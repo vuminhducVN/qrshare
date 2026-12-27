@@ -21,6 +21,9 @@ ureq = { version = "2.10", default-features = false, features = ["tls", "json"] 
 x25519-dalek = { version = "2.0", features = ["static_secrets"] }
 jni = "0.21"
 
+[features]
+devtest = [] # only used by the PC build, declared because the sources are shared
+
 [profile.release]
 opt-level = 3
 lto = true

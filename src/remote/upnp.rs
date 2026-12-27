@@ -40,6 +40,16 @@ pub fn try_upnp_map_udp(local_port: u16, local_ip: Ipv4Addr) -> Option<UpnpMappi
     })
 }
 
+/// Asks the router for a port and STUN for our public address at the same time.
+pub fn look_outside(socket: &UdpSocket, lan_ip: Option<Ipv4Addr>) -> (Option<UpnpMapping>, Option<super::stun::StunNatProbe>) {
+    let port = socket.local_addr().map(|a| a.port()).unwrap_or(0);
+    std::thread::scope(|s| {
+        let upnp = s.spawn(move || lan_ip.and_then(|ip| try_upnp_map_udp(port, ip)));
+        let nat = super::stun::probe_public_nat(socket).ok();
+        (upnp.join().ok().flatten(), nat)
+    })
+}
+
 fn discover_igd_location() -> Option<String> {
     let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
     let _ = sock.set_read_timeout(Some(Duration::from_millis(450)));

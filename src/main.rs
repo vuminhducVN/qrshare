@@ -3,7 +3,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::net::UdpSocket;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -11,9 +10,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 mod app_ui;
+mod icons;
 mod remote;
 #[cfg(test)]
 mod stress_tests;
+#[cfg(test)]
+mod stress_net;
+mod theme;
+#[cfg(feature = "devtest")]
+mod ui_script;
 mod zipstream;
 
 use remote::config::RemoteConfig;
@@ -49,11 +54,35 @@ pub(crate) struct Item {
 pub(crate) struct Up {
     pub(crate) name: String,
     pub(crate) total: u64,
-    pub(crate) got: u64,
     pub(crate) done: bool,
     pub(crate) part: PathBuf,
     pub(crate) fin: Option<PathBuf>,
-    pub(crate) offs: HashSet<u64>,
+    /// Chunk offset -> bytes received so far (a chunk that is sent again starts over).
+    pub(crate) chunks: HashMap<u64, u64>,
+    pub(crate) finished: HashSet<u64>,
+    pub(crate) last_at: Instant,
+    /// (when, bytes) a few seconds back, for the speed display.
+    pub(crate) mark: (Instant, u64),
+    pub(crate) prev_mark: (Instant, u64),
+}
+
+impl Up {
+    pub(crate) fn got(&self) -> u64 {
+        self.chunks.values().sum::<u64>().min(self.total)
+    }
+
+    pub(crate) fn speed(&self) -> u64 {
+        let dt = self.prev_mark.0.elapsed().as_secs_f64().max(0.3);
+        (self.got().saturating_sub(self.prev_mark.1) as f64 / dt) as u64
+    }
+
+    fn touch(&mut self) {
+        self.last_at = Instant::now();
+        if self.mark.0.elapsed() >= Duration::from_secs(2) {
+            self.prev_mark = self.mark;
+            self.mark = (Instant::now(), self.got());
+        }
+    }
 }
 
 pub(crate) struct RemoteState {
@@ -114,11 +143,18 @@ impl RemoteState {
     pub(crate) fn sync_from_disk_if_newer(&mut self) {
         let mt = RemoteConfig::mtime();
         if mt.is_some() && mt != self.cfg_mtime {
-            let disk = RemoteConfig::load_or_create();
+            let Some(disk) = RemoteConfig::load() else { return };
             self.cfg.recent_peers = disk.recent_peers;
             self.cfg.default_preset = disk.default_preset;
             self.cfg.sharpen_text = disk.sharpen_text;
             self.cfg_mtime = mt;
+        }
+    }
+
+    /// Hands changed password / server settings to the running host.
+    pub(crate) fn push_to_host(&self) {
+        if let Some(h) = &self.host {
+            h.update_credentials(self.password.clone(), self.cfg.custom_server_url.clone(), self.cfg.host_udp_port);
         }
     }
 
@@ -138,6 +174,7 @@ pub(crate) struct St {
     pub(crate) recv_dir: PathBuf,
     pub(crate) ups: HashMap<String, Up>,
     pub(crate) ups_order: Vec<String>,
+    pub(crate) cancelled: HashSet<String>,
     pub(crate) tun: Tun,
     pub(crate) tun_gen: u64,
     pub(crate) tun_child: Option<Child>,
@@ -149,6 +186,18 @@ pub(crate) struct St {
 pub(crate) type S = Arc<Mutex<St>>;
 
 pub(crate) fn data_dir() -> PathBuf {
+    #[cfg(test)]
+    return std::env::temp_dir().join("qrshare_test_data");
+    #[cfg(not(test))]
+    app_data_dir()
+}
+
+#[cfg(not(test))]
+fn app_data_dir() -> PathBuf {
+    #[cfg(feature = "devtest")]
+    if let Some(d) = std::env::var_os("QRS_DATA") {
+        return PathBuf::from(d);
+    }
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
@@ -190,6 +239,73 @@ fn kill_children_on_exit() {
     }
 }
 
+/// False if QR Share is already open; its window is brought to the front instead.
+fn become_only_instance() -> bool {
+    use windows::core::w;
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE};
+    #[cfg(feature = "devtest")]
+    if std::env::var_os("QRS_DATA").is_some() {
+        return true;
+    }
+    let wait = if std::env::args().any(|a| a == "--restarted") { 40 } else { 1 };
+    for n in 0..wait {
+        unsafe {
+            let handle = CreateMutexW(None, false, w!("Local\\QRShareMainWindow"));
+            if handle.is_err() || GetLastError() != ERROR_ALREADY_EXISTS {
+                return true; // the handle stays open until we exit
+            }
+            if let Ok(h) = handle {
+                let _ = windows::Win32::Foundation::CloseHandle(h);
+            }
+            if n + 1 < wait {
+                std::thread::sleep(Duration::from_millis(150)); // the old, non-admin copy is still closing
+                continue;
+            }
+            // The class name keeps an Explorer window of the "QR Share" folder out of this.
+            if let Ok(w) = FindWindowW(w!("Window Class"), w!("QR Share")) {
+                let _ = ShowWindow(w, SW_RESTORE);
+                let _ = SetForegroundWindow(w);
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn is_elevated() -> bool {
+    static YES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *YES.get_or_init(|| unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() })
+}
+
+/// Asks Windows for administrator rights. True = the new copy is starting, close this one.
+pub(crate) fn restart_as_admin() -> bool {
+    use windows::core::{w, HSTRING};
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let r = unsafe { ShellExecuteW(None, w!("runas"), &HSTRING::from(exe.as_os_str()), w!("--restarted --tab remote"), None, SW_SHOWNORMAL) };
+    r.0 as isize > 32
+}
+
+/// 1 ms timers, also while the window is minimised or covered: Windows 11 otherwise drops to 15 ms
+/// steps and the shared screen stutters exactly when somebody else is using this PC.
+pub(crate) fn precise_timers() {
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
+    };
+    let st = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        StateMask: 0,
+    };
+    unsafe {
+        let _ = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &st as *const _ as *const _, std::mem::size_of_val(&st) as u32);
+        windows::Win32::Media::timeBeginPeriod(1);
+    }
+}
+
 fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         let msg = format!("QR Share gặp lỗi không mong muốn:\r\n\r\n{}", info);
@@ -211,7 +327,12 @@ fn main() {
 
     let dd = data_dir();
     let _ = fs::create_dir_all(&dd);
+    // A second copy would show another password for the same ID and fight over the ports.
+    if !become_only_instance() {
+        return;
+    }
     kill_children_on_exit();
+    precise_timers();
 
     let token = fs::read_to_string(dd.join("token.txt"))
         .ok()
@@ -228,6 +349,11 @@ fn main() {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(default_recv);
 
+    {
+        let dir = recv_dir.clone();
+        std::thread::spawn(move || sweep_old_parts(&dir));
+    }
+
     let (server, port) = bind();
     let admin = rand_str(32);
     #[cfg(feature = "devtest")]
@@ -242,6 +368,7 @@ fn main() {
         recv_dir,
         ups: HashMap::new(),
         ups_order: vec![],
+        cancelled: HashSet::new(),
         tun: Tun::Off,
         tun_gen: 0,
         tun_child: None,
@@ -266,13 +393,47 @@ fn main() {
     st.lock().unwrap().remote.stop_host();
 }
 
+#[cfg(test)]
+pub(crate) fn test_state(recv_dir: PathBuf) -> (S, u16) {
+    let server = Server::http(("127.0.0.1", 0)).unwrap();
+    let port = server.server_addr().to_ip().unwrap().port();
+    let st: S = Arc::new(Mutex::new(St {
+        token: rand_str(12),
+        admin: rand_str(32),
+        port,
+        pc: "TEST".into(),
+        items: vec![],
+        next_id: 1,
+        recv_dir,
+        ups: HashMap::new(),
+        ups_order: vec![],
+        cancelled: HashSet::new(),
+        tun: Tun::Off,
+        tun_gen: 0,
+        tun_child: None,
+        clients: HashMap::new(),
+        lang: "vi".into(),
+        remote: RemoteState::new(),
+    }));
+    let s2 = st.clone();
+    std::thread::spawn(move || {
+        for req in server.incoming_requests() {
+            let st = s2.clone();
+            std::thread::spawn(move || handle(&st, req));
+        }
+    });
+    (st, port)
+}
+
 fn bind() -> (Server, u16) {
+    // Test runs stay inside this PC, so Windows Firewall has nothing to ask.
+    let host = if cfg!(feature = "devtest") && std::env::var_os("QRS_LOOPBACK").is_some() { "127.0.0.1" } else { "0.0.0.0" };
     for p in 8686..8700u16 {
-        if let Ok(s) = Server::http(("0.0.0.0", p)) {
+        if let Ok(s) = Server::http((host, p)) {
             return (s, p);
         }
     }
-    let s = Server::http(("0.0.0.0", 0)).expect("bind");
+    let s = Server::http((host, 0)).expect("bind");
     let p = s.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
     (s, p)
 }
@@ -361,15 +522,9 @@ fn dir_size(p: &Path) -> u64 {
         .sum()
 }
 
+/// The address a phone on the same Wi-Fi can reach (never a VPN or virtual switch if avoidable).
 pub(crate) fn lan_ip() -> Option<String> {
-    let s = UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("8.8.8.8:80").ok()?;
-    let ip = s.local_addr().ok()?.ip();
-    if ip.is_loopback() || ip.is_unspecified() {
-        None
-    } else {
-        Some(ip.to_string())
-    }
+    remote::stun::local_ipv4s().first().map(|ip| ip.to_string())
 }
 
 // ---------- HTTP helpers ----------
@@ -722,76 +877,152 @@ fn upload(st: &S, mut req: Request, q: &HashMap<String, String>) {
     }
     let name = sanitize(&pct_decode(&header_val(&req, "X-Name").unwrap_or_default(), false));
     let ip = client_ip(&req);
-    let (part, recv_dir) = {
+    let part = {
         let mut s = st.lock().unwrap();
         s.clients.insert(ip, Instant::now());
-        let rd = s.recv_dir.clone();
+        if s.cancelled.contains(&id) {
+            drop(s);
+            return send(req, 410, "text/plain; charset=utf-8", "Máy tính đã huỷ file này / Cancelled on the computer".into());
+        }
         if !s.ups.contains_key(&id) {
-            let part = rd.join(format!(".{}.qrpart", id));
+            let part = s.recv_dir.join(format!(".{}.qrpart", id));
+            let now = Instant::now();
             s.ups.insert(
                 id.clone(),
                 Up {
                     name,
                     total,
-                    got: 0,
                     done: false,
                     part,
                     fin: None,
-                    offs: HashSet::new(),
+                    chunks: HashMap::new(),
+                    finished: HashSet::new(),
+                    last_at: now,
+                    mark: (now, 0),
+                    prev_mark: (now, 0),
                 },
             );
             s.ups_order.push(id.clone());
         }
-        let up = s.ups.get(&id).unwrap();
-        if up.done {
+        let up = s.ups.get_mut(&id).unwrap();
+        if up.done || up.finished.contains(&off) {
+            let done = up.done;
             drop(s);
-            return send_json(req, json!({"ok": true, "done": true}));
+            let _ = io::copy(req.as_reader(), &mut io::sink());
+            return send_json(req, json!({"ok": true, "done": done}));
         }
-        (up.part.clone(), rd)
+        up.chunks.insert(off, 0);
+        up.part.clone()
     };
+    let expected = req.body_length().map(|n| n as u64);
     let res: io::Result<u64> = (|| {
-        fs::create_dir_all(&recv_dir)?;
+        if let Some(d) = part.parent() {
+            fs::create_dir_all(d)?;
+        }
         let mut f = OpenOptions::new().write(true).create(true).truncate(false).open(&part)?;
         f.seek(SeekFrom::Start(off))?;
-        let mut buf = vec![0u8; 1 << 20];
+        let mut buf = vec![0u8; 256 * 1024];
         let mut n = 0u64;
-        let r = req.as_reader();
         loop {
-            let k = r.read(&mut buf)?;
+            let k = req.as_reader().read(&mut buf)?;
             if k == 0 {
                 break;
             }
+            if off + n + k as u64 > total {
+                return Err(io::Error::other("more data than announced"));
+            }
             f.write_all(&buf[..k])?;
             n += k as u64;
+            let mut s = st.lock().unwrap();
+            match s.ups.get_mut(&id) {
+                Some(up) => {
+                    up.chunks.insert(off, n);
+                    up.touch();
+                }
+                None => return Err(io::Error::other("cancelled")),
+            }
+        }
+        // A dropped connection just looks like the end of the data. Counting it as a finished
+        // chunk left the file stuck forever.
+        if expected.is_some_and(|e| e != n) {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "connection dropped"));
         }
         Ok(n)
     })();
-    let n = match res {
-        Ok(n) => n,
-        Err(e) => return send(req, 500, "text/plain; charset=utf-8", format!("write_error: {}", e)),
-    };
+    if let Err(e) = res {
+        if let Some(up) = st.lock().unwrap().ups.get_mut(&id) {
+            up.chunks.remove(&off);
+        }
+        return send(req, 500, "text/plain; charset=utf-8", write_error_text(&e));
+    }
     let done = {
         let mut s = st.lock().unwrap();
-        let up = s.ups.get_mut(&id).unwrap();
-        if up.offs.insert(off) {
-            up.got += n;
-        }
-        if up.got >= up.total && !up.done {
-            let fin = unique_path(&recv_dir, &up.name);
+        let Some(up) = s.ups.get_mut(&id) else {
+            drop(s);
+            let _ = fs::remove_file(&part);
+            return send(req, 410, "text/plain", "cancelled".into());
+        };
+        up.finished.insert(off);
+        let complete = up.finished.iter().filter_map(|o| up.chunks.get(o)).sum::<u64>() >= up.total;
+        if complete && !up.done {
+            // Next to the .qrpart file, even if the target folder was changed meanwhile.
+            let dir = up.part.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+            let fin = unique_path(&dir, &up.name);
             match fs::rename(&up.part, &fin) {
                 Ok(_) => {
                     up.done = true;
                     up.fin = Some(fin);
                 }
                 Err(e) => {
+                    up.finished.remove(&off);
                     drop(s);
-                    return send(req, 500, "text/plain; charset=utf-8", format!("save_error: {}", e));
+                    return send(req, 500, "text/plain; charset=utf-8", write_error_text(&e));
                 }
             }
         }
         up.done
     };
     send_json(req, json!({"ok": true, "done": done}));
+}
+
+fn write_error_text(e: &io::Error) -> String {
+    match e.raw_os_error() {
+        Some(112) | Some(39) => "Ổ đĩa máy tính đã đầy / The computer's disk is full".into(),
+        Some(5) => "Máy tính không cho ghi vào thư mục này / No permission to write to that folder".into(),
+        _ => e.to_string(),
+    }
+}
+
+/// Cancels an unfinished upload; the phone gets a clear answer on its next chunk.
+pub(crate) fn remove_upload(st: &S, id: &str) {
+    let mut s = st.lock().unwrap();
+    if let Some(u) = s.ups.remove(id) {
+        s.cancelled.insert(id.to_string());
+        s.ups_order.retain(|k| k != id);
+        drop(s);
+        if !u.done {
+            std::thread::spawn(move || {
+                // A chunk being written keeps the file open for a moment.
+                for _ in 0..20 {
+                    if fs::remove_file(&u.part).is_ok() || !u.part.exists() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            });
+        }
+    }
+}
+
+/// Leftovers of uploads that never finished (app closed, phone gone) from before yesterday.
+fn sweep_old_parts(dir: &Path) {
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 86_400);
+        if name.starts_with('.') && name.ends_with(".qrpart") && old {
+            let _ = fs::remove_file(e.path());
+        }
+    }
 }
 
 pub(crate) fn spawn_remote_viewer(payload: ViewerLaunchPayload) -> Result<(), String> {
@@ -823,6 +1054,7 @@ fn admin_route(st: &S, mut req: Request, segs: &[String], q: &HashMap<String, St
             let id: u32 = q.get("id").and_then(|v| v.parse().ok()).unwrap_or(0);
             st.lock().unwrap().items.retain(|i| i.id != id);
         }
+        ["cancelup"] => remove_upload(st, q.get("id").map(|s| s.as_str()).unwrap_or("")),
         ["clear"] => st.lock().unwrap().items.clear(),
         ["lang"] => {
             st.lock().unwrap().lang = if q.get("v").map(|v| v == "en").unwrap_or(false) {
@@ -879,7 +1111,7 @@ fn admin_route(st: &S, mut req: Request, segs: &[String], q: &HashMap<String, St
             }
         }
         ["remote", "preset"] => {
-            let v: u8 = q.get("v").and_then(|x| x.parse().ok()).unwrap_or(0).min(4);
+            let v: u8 = q.get("v").and_then(|x| x.parse().ok()).unwrap_or(0).min(5);
             let mut s = st.lock().unwrap();
             s.remote.cfg.default_preset = v;
             s.remote.save_cfg();
@@ -949,7 +1181,7 @@ fn admin_route(st: &S, mut req: Request, segs: &[String], q: &HashMap<String, St
                 let mut s = st.lock().unwrap();
                 let preset = body["preset"]
                     .as_u64()
-                    .map(|p| (p as u8).min(4))
+                    .map(|p| (p as u8).min(5))
                     .unwrap_or(s.remote.cfg.default_preset);
                 if preset != s.remote.cfg.default_preset {
                     s.remote.cfg.default_preset = preset;
@@ -1002,7 +1234,7 @@ fn state_json(st: &S) -> serde_json::Value {
                     "id": k,
                     "name": u.fin.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or(u.name.clone()),
                     "total": u.total,
-                    "got": u.got,
+                    "got": u.got(),
                     "done": u.done
                 })
             })
@@ -1295,6 +1527,9 @@ mod tests {
 
     #[test]
     fn smart_paste_credentials_parser_works() {
+        for s in ["QR Share ID: 362 099 574 | Mật khẩu: 135249", "ID 362099574 MẬT KHẨU: 135249", "ID: 362-099-574, password: 135249"] {
+            assert_eq!(remote::parse_smart_credentials(s), (Some("362099574".to_string()), Some("135249".to_string())), "{}", s);
+        }
         assert_eq!(
             remote::parse_smart_credentials("QR Share Remote ID: 362 099 574 | Pass: 135249"),
             (Some("362099574".to_string()), Some("135249".to_string()))

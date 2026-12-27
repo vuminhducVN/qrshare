@@ -1,15 +1,19 @@
-use super::config::{preset_params, RemoteConfig};
+use super::config::{preset_label, preset_params, RemoteConfig, PRESETS};
 use super::input;
+use super::keyhook::{self, KeyMsg};
+use super::parse_smart_credentials;
 use super::protocol::*;
-use super::viewer::{ViewerSession, ViewerState};
+use super::viewer::{Trouble, ViewerSession, ViewerState, ViewerTelemetry};
+use crate::icons;
+use crate::theme::{self, pal, Btn, Kind};
 use eframe::egui::{
-    self, Align, Color32, EventFilter, FontData, FontDefinitions, FontFamily, Frame, Key, Layout,
-    MouseWheelUnit, PointerButton, Pos2, RichText, Rounding, Sense, Shape, Stroke,
-    TextureFilter, TextureHandle, TextureOptions, TextureWrapMode, Vec2, ViewportCommand,
+    self, Align, Color32, CursorIcon, FontId, Frame, Key, Layout, Margin, MouseWheelUnit, PointerButton, Pos2, Rect,
+    Rounding, Sense, Stroke, TextureFilter, TextureHandle, TextureOptions, TextureWrapMode, Vec2, ViewportCommand,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io::Read;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub(crate) fn enable_per_monitor_dpi_awareness() {
@@ -17,8 +21,8 @@ pub(crate) fn enable_per_monitor_dpi_awareness() {
     use windows::core::PCSTR;
     use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
     unsafe {
-        if let Ok(hmod) = GetModuleHandleA(PCSTR(b"user32.dll\0".as_ptr())) {
-            if let Some(proc_fn) = GetProcAddress(hmod, PCSTR(b"SetProcessDpiAwarenessContext\0".as_ptr())) {
+        if let Ok(hmod) = GetModuleHandleA(PCSTR(c"user32.dll".as_ptr() as *const u8)) {
+            if let Some(proc_fn) = GetProcAddress(hmod, PCSTR(c"SetProcessDpiAwarenessContext".as_ptr() as *const u8)) {
                 let f: unsafe extern "system" fn(isize) -> i32 = std::mem::transmute(proc_fn);
                 let _ = f(-4isize); // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
             }
@@ -33,20 +37,7 @@ const VIDEO_TEX_OPTIONS: TextureOptions = TextureOptions {
     mipmap_mode: Some(TextureFilter::Linear),
 };
 
-const BG_WINDOW: Color32 = Color32::from_rgb(10, 14, 24);
-const BG_CARD: Color32 = Color32::from_rgb(17, 23, 38);
-const BG_ELEVATED: Color32 = Color32::from_rgb(24, 33, 54);
-const BG_INPUT: Color32 = Color32::from_rgb(11, 16, 29);
-const BORDER_SUBTLE: Color32 = Color32::from_rgb(38, 50, 76);
-
-const ACCENT_BLUE: Color32 = Color32::from_rgb(0, 113, 227);
-const ACCENT_CYAN: Color32 = Color32::from_rgb(56, 189, 248);
-const ACCENT_GREEN: Color32 = Color32::from_rgb(31, 157, 85);
-const ACCENT_RED: Color32 = Color32::from_rgb(215, 0, 21);
-const ACCENT_AMBER: Color32 = Color32::from_rgb(245, 158, 11);
-
-const TEXT_MAIN: Color32 = Color32::from_rgb(243, 246, 252);
-const TEXT_SUB: Color32 = Color32::from_rgb(148, 163, 184);
+const MAX_RETRIES: u32 = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ViewerLaunchPayload {
@@ -59,87 +50,37 @@ pub struct ViewerLaunchPayload {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum QualityPreset {
-    Sharp1080p30,
-    Fast720p30,
-    Smooth1080p60,
-    Sharp2K30,
-    Native4K30,
-}
-
-impl QualityPreset {
-    fn from_index(idx: u8) -> Self {
-        match idx {
-            1 => QualityPreset::Fast720p30,
-            2 => QualityPreset::Smooth1080p60,
-            3 => QualityPreset::Sharp2K30,
-            4 => QualityPreset::Native4K30,
-            _ => QualityPreset::Sharp1080p30,
-        }
-    }
-
-    fn to_index(self) -> u8 {
-        match self {
-            QualityPreset::Sharp1080p30 => 0,
-            QualityPreset::Fast720p30 => 1,
-            QualityPreset::Smooth1080p60 => 2,
-            QualityPreset::Sharp2K30 => 3,
-            QualityPreset::Native4K30 => 4,
-        }
-    }
-
-    fn label(&self, en: bool) -> &'static str {
-        if en {
-            match self {
-                QualityPreset::Sharp1080p30 => "1080p • 30 FPS (Sharp)",
-                QualityPreset::Fast720p30 => "720p • 30 FPS (Fast / 4G)",
-                QualityPreset::Smooth1080p60 => "1080p • 60 FPS (Smooth)",
-                QualityPreset::Sharp2K30 => "2K • 30 FPS (Large screen)",
-                QualityPreset::Native4K30 => "4K Native • 30 FPS",
-            }
-        } else {
-            match self {
-                QualityPreset::Sharp1080p30 => "1080p • 30 FPS (Siêu nét)",
-                QualityPreset::Fast720p30 => "720p • 30 FPS (Tốc độ cao)",
-                QualityPreset::Smooth1080p60 => "1080p • 60 FPS (Siêu mượt)",
-                QualityPreset::Sharp2K30 => "2K • 30 FPS (Màn lớn)",
-                QualityPreset::Native4K30 => "4K Gốc • 30 FPS (Nguyên bản)",
-            }
-        }
-    }
-
-    fn params(&self) -> (u16, u8, u16) {
-        preset_params(self.to_index())
-    }
+enum Scaling {
+    Fit,
+    Stretch,
+    /// One remote pixel = one local pixel; follows the pointer if the picture is larger than the window.
+    Actual,
 }
 
 pub fn run_viewer_from_stdin() {
     enable_per_monitor_dpi_awareness();
-
+    crate::precise_timers();
     let mut raw = String::new();
     if std::io::stdin().read_to_string(&mut raw).is_err() {
         return;
     }
-    let payload: ViewerLaunchPayload = match serde_json::from_str(raw.trim()) {
-        Ok(p) => p,
-        Err(_) => return,
-    };
+    let Ok(payload) = serde_json::from_str::<ViewerLaunchPayload>(raw.trim()) else { return };
 
-    let title = format!("QR Share Remote — {}", format_id9(&payload.id9));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(&title)
-            .with_inner_size([1240.0, 740.0])
-            .with_min_inner_size([760.0, 480.0])
-            .with_icon(build_viewer_icon()),
+            .with_title(format_id9(&payload.id9))
+            .with_inner_size([1280.0, 768.0])
+            .with_min_inner_size([680.0, 420.0])
+            .with_decorations(false)
+            .with_icon(theme::icon_data()),
         ..Default::default()
     };
-
-    let _ = eframe::run_native(
-        "QR Share Remote",
-        options,
-        Box::new(move |cc| Ok(Box::new(RemoteViewerApp::new(cc, payload)))),
-    );
+    #[cfg(feature = "devtest")]
+    let options = eframe::NativeOptions { viewport: crate::ui_script::place(options.viewport.clone()), ..options };
+    let res = eframe::run_native("QR Share Remote", options, Box::new(move |cc| Ok(Box::new(RemoteViewerApp::new(cc, payload)))));
+    if let Err(e) = res {
+        show_error_box("QR Share", &format!("Không mở được cửa sổ điều khiển:\r\n\r\n{}", e));
+    }
 }
 
 pub fn show_error_box(title: &str, msg: &str) {
@@ -156,60 +97,83 @@ pub fn show_error_box(title: &str, msg: &str) {
 struct RemoteViewerApp {
     payload: ViewerLaunchPayload,
     en: bool,
-    viewer: Option<ViewerSession>,
-    remote_texture: Option<TextureHandle>,
+    viewer: ViewerSession,
+    /// Same session, for the keyboard thread.
+    key_target: Arc<Mutex<ViewerSession>>,
+    texture: Option<TextureHandle>,
     remote_size: (usize, usize),
-    quality_preset: QualityPreset,
-    sharpen_text: bool,
-    selected_monitor: i32,
-    is_fullscreen: bool,
-    fullscreen_bar_open: bool,
+    preset: u8,
+    sharpen: bool,
+    monitor: i32,
+    scaling: Scaling,
+    view_only: bool,
+    clip_sync: bool,
+    fullscreen: bool,
+    /// Full screen: is the floating bar down, and since when is the pointer away from it?
+    bar_open: bool,
+    bar_leave_at: Option<Instant>,
+    /// Position of the little tab along the top edge, 0..1.
+    tab_x: f32,
     recorded_peer: bool,
-    title_updated: bool,
+    retries: u32,
+    retry_at: Option<Instant>,
+    new_pass: String,
     last_mouse_send: Instant,
-    last_mouse_norm: (u16, u16),
-    prev_mods: (bool, bool, bool, bool),
-    pressed_vks: HashSet<u16>,
-    last_local_clip: String,
+    last_mouse: (u16, u16),
+    buttons: HashSet<u8>,
+    wheel_rest: Vec2,
+    #[cfg(feature = "devtest")]
+    script: crate::ui_script::Script,
 }
 
 impl RemoteViewerApp {
     fn new(cc: &eframe::CreationContext<'_>, payload: ViewerLaunchPayload) -> Self {
-        setup_vietnamese_fonts(&cc.egui_ctx);
-        apply_viewer_theme(&cc.egui_ctx);
+        theme::install(&cc.egui_ctx);
+        let hwnd = theme::window_handle(cc);
+        theme::polish_window(hwnd);
 
         let en = payload.lang == "en";
-        let quality_preset = QualityPreset::from_index(payload.preset);
-        let (mw, fps, kbps) = quality_preset.params();
-
-        let viewer = ViewerSession::connect(
-            payload.id9.clone(),
-            payload.password.clone(),
-            payload.custom_server_url.clone(),
-            Some((0, mw, fps, kbps)),
-            payload.sharpen_text,
-            en,
-            cc.egui_ctx.clone(),
-        );
+        let preset = payload.preset;
+        let sharpen = payload.sharpen_text;
+        let viewer = connect(&payload, 0, preset, sharpen, en, &cc.egui_ctx);
+        let key_target = Arc::new(Mutex::new(viewer.clone()));
+        let target = Arc::clone(&key_target);
+        keyhook::install(hwnd, move |k| {
+            if let Ok(v) = target.lock() {
+                match k {
+                    KeyMsg::Key { vk, scan, up, ext } => v.send_key_event(vk, scan, up, ext),
+                    KeyMsg::Unit(u) => v.send_utf16_unit(u),
+                }
+            }
+        });
 
         Self {
             en,
-            sharpen_text: payload.sharpen_text,
+            viewer,
+            key_target,
             payload,
-            viewer: Some(viewer),
-            remote_texture: None,
+            texture: None,
             remote_size: (1920, 1080),
-            quality_preset,
-            selected_monitor: 0,
-            is_fullscreen: false,
-            fullscreen_bar_open: true,
+            preset,
+            sharpen,
+            monitor: 0,
+            scaling: Scaling::Fit,
+            view_only: false,
+            clip_sync: true,
+            fullscreen: false,
+            bar_open: false,
+            bar_leave_at: None,
+            tab_x: 0.5,
             recorded_peer: false,
-            title_updated: false,
+            retries: 0,
+            retry_at: None,
+            new_pass: String::new(),
             last_mouse_send: Instant::now(),
-            last_mouse_norm: (0, 0),
-            prev_mods: (false, false, false, false),
-            pressed_vks: HashSet::new(),
-            last_local_clip: input::get_clipboard_text().unwrap_or_default(),
+            last_mouse: (0, 0),
+            buttons: HashSet::new(),
+            wheel_rest: Vec2::ZERO,
+            #[cfg(feature = "devtest")]
+            script: crate::ui_script::Script::load("QRS_VIEW_SCRIPT"),
         }
     }
 
@@ -218,733 +182,586 @@ impl RemoteViewerApp {
     }
 
     fn reconnect(&mut self, ctx: &egui::Context) {
-        if let Some(v) = self.viewer.take() {
-            v.disconnect();
-        }
-        self.remote_texture = None;
-        self.recorded_peer = false;
-        self.title_updated = false;
-        let (mw, fps, kbps) = self.quality_preset.params();
-        self.viewer = Some(ViewerSession::connect(
-            self.payload.id9.clone(),
-            self.payload.password.clone(),
-            self.payload.custom_server_url.clone(),
-            Some((self.selected_monitor as i8, mw, fps, kbps)),
-            self.sharpen_text,
-            self.en,
-            ctx.clone(),
-        ));
+        self.viewer.disconnect();
+        self.retry_at = None;
+        self.buttons.clear();
+        self.viewer = connect(&self.payload, self.monitor, self.preset, self.sharpen, self.en, ctx);
+        self.viewer.set_clip_sync(self.clip_sync);
+        *self.key_target.lock().unwrap() = self.viewer.clone();
     }
 
-    fn close_window(&mut self, ctx: &egui::Context) {
-        if let Some(v) = self.viewer.take() {
-            v.disconnect();
-        }
-        if self.is_fullscreen {
-            self.is_fullscreen = false;
-            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
-        }
-        ctx.send_viewport_cmd(ViewportCommand::Close);
+    fn set_fullscreen(&mut self, ctx: &egui::Context, on: bool) {
+        self.fullscreen = on;
+        // Show where the bar lives, then get out of the way.
+        self.bar_open = on;
+        self.bar_leave_at = on.then(|| Instant::now() + Duration::from_millis(1800));
+        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(on));
+    }
+
+    fn send_quality(&self) {
+        let (mw, fps, kbps) = preset_params(self.preset);
+        self.viewer.send_config(self.monitor as i8, mw, fps, kbps);
     }
 
     fn persist_quality(&self) {
         let mut cfg = RemoteConfig::load_or_create();
-        cfg.default_preset = self.quality_preset.to_index();
-        cfg.sharpen_text = self.sharpen_text;
+        cfg.default_preset = self.preset;
+        cfg.sharpen_text = self.sharpen;
         cfg.save();
     }
 
-    fn forward_viewport_input(&mut self, ctx: &egui::Context, draw_rect: egui::Rect, resp: &egui::Response) {
-        let Some(ref viewer) = self.viewer else { return };
+    // ------------------------------------------------------------ bar contents
 
-        if !ctx.input(|i| i.focused) {
-            if self.prev_mods.0 {
-                viewer.send_key_event(0x11, 0, true, false);
-            }
-            if self.prev_mods.1 {
-                viewer.send_key_event(0x10, 0, true, false);
-            }
-            if self.prev_mods.2 {
-                viewer.send_key_event(0x12, 0, true, false);
-            }
-            self.prev_mods = (false, false, false, false);
-            for vk in self.pressed_vks.drain() {
-                viewer.send_key_event(vk, 0, true, false);
-            }
-            return;
+    fn menus(&mut self, ui: &mut egui::Ui, tel: &ViewerTelemetry, compact: bool) {
+        let ctx = ui.ctx().clone();
+        let live = tel.state == ViewerState::Connected;
+        let lbl = |s: &'static str| if compact { "" } else { s };
+        let en = self.en;
+        let tr = |vi: &'static str, e: &'static str| if en { e } else { vi };
+        if live {
+            let btn = Btn::new(lbl(tr("Thao tác", "Actions"))).icon(icons::KEYBOARD).kind(Kind::Ghost).height(32.0);
+            theme::drop_down(ui, "menu_actions", btn, 268.0, |ui| {
+                let keys = [
+                    (tr("Mở Start (phím Windows)", "Open Start (Windows key)"), ACTION_WIN_KEY),
+                    (tr("Chuyển cửa sổ (Alt + Tab)", "Switch window (Alt + Tab)"), ACTION_ALT_TAB),
+                    (tr("Hiện màn hình Desktop", "Show desktop"), ACTION_SHOW_DESKTOP),
+                    (tr("Mở Task Manager", "Open Task Manager"), ACTION_TASK_MANAGER),
+                ];
+                for (label, action) in keys {
+                    if theme::menu_item(ui, "", label, "") {
+                        self.viewer.send_special_action(action);
+                        theme::close_menus(ui);
+                    }
+                }
+                if theme::menu_item(ui, "", tr("Gửi phím F11", "Send F11"), "") {
+                    self.viewer.send_key_event(0x7A, 0x57, false, false);
+                    self.viewer.send_key_event(0x7A, 0x57, true, false);
+                    theme::close_menus(ui);
+                }
+                theme::menu_line(ui);
+                let tick = |on: bool| if on { icons::CHECK } else { "" };
+                if theme::menu_item(ui, tick(self.clip_sync), tr("Copy / dán chung 2 máy", "Share clipboard both ways"), "") {
+                    self.clip_sync = !self.clip_sync;
+                    self.viewer.set_clip_sync(self.clip_sync);
+                }
+                if theme::menu_item(ui, tick(self.view_only), tr("Chỉ xem, không điều khiển", "View only"), "") {
+                    self.view_only = !self.view_only;
+                }
+                theme::menu_line(ui);
+                if theme::menu_item(ui, icons::LOCK, tr("Khoá máy kia rồi thoát", "Lock the other PC and leave"), "") {
+                    self.viewer.send_special_action(ACTION_LOCK_HOST);
+                    std::thread::sleep(Duration::from_millis(120));
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+            });
+
+            let btn = Btn::new(lbl(tr("Hiển thị", "View"))).icon(icons::MONITOR).kind(Kind::Ghost).height(32.0);
+            theme::drop_down(ui, "menu_view", btn, 290.0, |ui| {
+                let tick = |on: bool| if on { icons::CHECK } else { "" };
+                theme::menu_title(ui, tr("Chất lượng hình", "Picture quality"));
+                for idx in PRESETS {
+                    let (name, detail) = preset_label(idx, en);
+                    if theme::menu_item(ui, tick(self.preset == idx), name, detail) && self.preset != idx {
+                        self.preset = idx;
+                        self.persist_quality();
+                        self.send_quality();
+                    }
+                }
+                theme::menu_title(ui, tr("Kích cỡ", "Size"));
+                for (mode, name) in [
+                    (Scaling::Fit, tr("Vừa cửa sổ", "Fit to window")),
+                    (Scaling::Stretch, tr("Kéo dãn cho kín", "Stretch")),
+                    (Scaling::Actual, tr("Đúng kích thước thật", "Actual size")),
+                ] {
+                    if theme::menu_item(ui, tick(self.scaling == mode), name, "") {
+                        self.scaling = mode;
+                    }
+                }
+                if tel.monitors.len() > 1 {
+                    theme::menu_title(ui, tr("Màn hình của máy kia", "The other PC's display"));
+                    for m in &tel.monitors {
+                        let name = format!("{} {}", tr("Màn", "Display"), m.index + 1);
+                        if theme::menu_item(ui, tick(self.monitor == m.index), &name, &format!("{}×{}", m.width, m.height)) {
+                            self.monitor = m.index;
+                            self.send_quality();
+                        }
+                    }
+                }
+                theme::menu_line(ui);
+                if theme::menu_item(ui, tick(self.sharpen), tr("Làm nét chữ", "Sharpen text"), "") {
+                    self.sharpen = !self.sharpen;
+                    self.viewer.set_sharpen(self.sharpen);
+                    self.persist_quality();
+                }
+                if theme::menu_item(ui, icons::REFRESH_CW, tr("Tải lại hình", "Refresh picture"), "") {
+                    self.viewer.request_keyframe();
+                    theme::close_menus(ui);
+                }
+            });
         }
 
-        if ctx.memory(|m| m.any_popup_open()) {
+        let (icon, label) = if self.fullscreen {
+            (icons::MINIMIZE, tr("Thu về cửa sổ", "Exit full screen"))
+        } else {
+            (icons::MAXIMIZE, tr("Toàn màn hình", "Full screen"))
+        };
+        if Btn::new(lbl(label)).icon(icon).kind(Kind::Ghost).height(32.0).show(ui).on_hover_text(format!("{} (F11)", label)).clicked() {
+            let on = !self.fullscreen;
+            self.set_fullscreen(&ctx, on);
+        }
+    }
+
+    fn link_status(&self, ui: &mut egui::Ui, tel: &ViewerTelemetry) {
+        if tel.state != ViewerState::Connected {
             return;
         }
+        let p = pal();
+        let weak = tel.silent_ms > 1500;
+        let color = if weak || tel.ping_ms > 150 { p.warn } else { p.acc };
+        theme::dot(ui, color);
+        let txt = if weak {
+            self.tr("mạng yếu", "weak network").to_string()
+        } else {
+            format!("{} ms", tel.ping_ms.max(1))
+        };
+        theme::text(ui, txt, theme::regular(12.5), p.muted).on_hover_text(format!(
+            "{}\n{}×{} · {} {} · {:.1} Mbps\n{}",
+            tel.link_label,
+            self.remote_size.0,
+            self.remote_size.1,
+            tel.fps,
+            self.tr("hình/giây", "fps"),
+            tel.kbps as f32 / 1000.0,
+            tel.encoder_name
+        ));
+    }
 
-        if ctx.input(|i| i.key_pressed(Key::F11)) {
-            self.is_fullscreen = !self.is_fullscreen;
-            self.fullscreen_bar_open = false;
-            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.is_fullscreen));
-            return;
+    fn title(&self, tel: &ViewerTelemetry) -> String {
+        if tel.host_name.is_empty() { format_id9(&self.payload.id9) } else { tel.host_name.clone() }
+    }
+
+    /// Normal window: everything sits in the title bar, so nothing covers the picture.
+    fn window_bar(&mut self, ctx: &egui::Context, tel: &ViewerTelemetry) {
+        let compact = ctx.screen_rect().width() < 900.0;
+        theme::window_bar(ctx, 48.0, |ui| {
+            theme::logo(ui, 22.0);
+            theme::text(ui, self.title(tel), theme::semi(14.0), pal().text);
+            self.link_status(ui, tel);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.scope(|ui| {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        // Measure once, then push everything to the right edge.
+                        let id = ui.id().with(("bar_w", compact));
+                        let w = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(380.0);
+                        ui.add_space((ui.available_width() - w).max(0.0));
+                        let x0 = ui.cursor().left();
+                        self.menus(ui, tel, compact);
+                        let used = ui.min_rect().right() - x0;
+                        if (used - w).abs() > 0.5 {
+                            ui.data_mut(|d| d.insert_temp(id, used));
+                            ui.ctx().request_repaint();
+                        }
+                    });
+                });
+            });
+        });
+    }
+
+    /// Full screen, like UltraViewer: a small tab at the top edge. Only a click opens the bar, and
+    /// the bar floats over the picture, which therefore never moves or changes size.
+    fn floating_bar(&mut self, ctx: &egui::Context, tel: &ViewerTelemetry) {
+        let p = pal();
+        let screen = ctx.screen_rect();
+        let t = ctx.animate_bool_with_time(egui::Id::new("bar_anim"), self.bar_open, 0.14);
+        let now = Instant::now();
+
+        let mut bar_rect = Rect::NOTHING;
+        if t > 0.0 {
+            let id = egui::Id::new("float_bar");
+            let w = ctx.data(|d| d.get_temp::<f32>(id)).unwrap_or(640.0);
+            let half = w / 2.0;
+            let cx = (screen.left() + screen.width() * self.tab_x).clamp(screen.left() + half + 8.0, (screen.right() - half - 8.0).max(screen.left() + half + 8.0));
+            let area = egui::Area::new(id)
+                .order(egui::Order::Middle)
+                .constrain(false)
+                .fixed_pos(Pos2::new(cx - half, screen.top() + 8.0 - (1.0 - t) * 64.0))
+                .show(ctx, |ui| {
+                    Frame::none()
+                        .fill(p.card)
+                        .stroke(Stroke::new(1.0_f32, p.line))
+                        .rounding(Rounding::same(12.0))
+                        .inner_margin(Margin::symmetric(8.0, 6.0))
+                        .shadow(ctx.style().visuals.popup_shadow)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.set_height(32.0);
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                ui.add_space(8.0);
+                                theme::text(ui, self.title(tel), theme::semi(13.5), p.text);
+                                ui.add_space(4.0);
+                                self.link_status(ui, tel);
+                                ui.add_space(6.0);
+                                self.menus(ui, tel, screen.width() < 760.0);
+                                if theme::icon_btn(ui, icons::MINUS, self.tr("Ẩn xuống thanh taskbar", "Minimise"), 32.0, Kind::Ghost).clicked() {
+                                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                                }
+                                if Btn::new(self.tr("Ngắt", "Disconnect")).icon(icons::X).kind(Kind::Danger).height(32.0).show(ui).clicked() {
+                                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                                }
+                                if theme::icon_btn(ui, icons::CHEVRON_UP, self.tr("Ẩn thanh này", "Hide this bar"), 32.0, Kind::Ghost).clicked() {
+                                    self.bar_open = false;
+                                }
+                            });
+                        });
+                });
+            bar_rect = area.response.rect;
+            if (bar_rect.width() - w).abs() > 0.5 {
+                ctx.data_mut(|d| d.insert_temp(id, bar_rect.width()));
+                ctx.request_repaint();
+            }
         }
 
-        if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
-            if draw_rect.contains(pos) || resp.dragged() {
-                let nx = (((pos.x - draw_rect.left()) / draw_rect.width().max(1.0)).clamp(0.0, 1.0) * 65535.0).round() as u16;
-                let ny = (((pos.y - draw_rect.top()) / draw_rect.height().max(1.0)).clamp(0.0, 1.0) * 65535.0).round() as u16;
-                if (nx, ny) != self.last_mouse_norm && self.last_mouse_send.elapsed() >= Duration::from_millis(8) {
-                    self.last_mouse_norm = (nx, ny);
-                    self.last_mouse_send = Instant::now();
-                    viewer.send_mouse_move(nx, ny);
+        if self.bar_open {
+            let near = ctx.input(|i| i.pointer.latest_pos()).is_some_and(|m| bar_rect.expand(18.0).contains(m));
+            if near || ctx.memory(|m| m.any_popup_open()) {
+                self.bar_leave_at = None;
+            } else {
+                let at = *self.bar_leave_at.get_or_insert(now + Duration::from_millis(700));
+                if now >= at {
+                    self.bar_open = false;
+                    self.bar_leave_at = None;
+                } else {
+                    ctx.request_repaint_after(at - now);
+                }
+            }
+        }
+        if t < 1.0 && !self.bar_open {
+            let size = Vec2::new(64.0, 18.0);
+            let x = (screen.left() + screen.width() * self.tab_x - size.x / 2.0).clamp(screen.left(), screen.right() - size.x);
+            egui::Area::new(egui::Id::new("float_tab")).order(egui::Order::Middle).fixed_pos(Pos2::new(x, screen.top())).show(ctx, |ui| {
+                let (r, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+                let hot = resp.hovered() || resp.dragged();
+                let a = if hot { 1.0 } else { 0.55 } * (1.0 - t);
+                let round = Rounding { nw: 0.0, ne: 0.0, sw: 9.0, se: 9.0 };
+                ui.painter().rect(r, round, p.card.gamma_multiply(a), Stroke::new(1.0_f32, p.line.gamma_multiply(a)));
+                theme::icon_at(ui.painter(), r.center(), icons::CHEVRON_DOWN, 14.0, p.text.gamma_multiply(a));
+                if resp.dragged() {
+                    self.tab_x = (self.tab_x + resp.drag_delta().x / screen.width()).clamp(0.0, 1.0);
+                }
+                if resp.clicked() {
+                    self.bar_open = true;
+                    self.bar_leave_at = None;
+                }
+                resp.on_hover_cursor(CursorIcon::PointingHand);
+            });
+        }
+    }
+
+    // ------------------------------------------------------------ remote screen
+
+    fn draw_rect(&self, view: Rect, ppp: f32, pointer: Option<Pos2>) -> Rect {
+        let (fw, fh) = (self.remote_size.0 as f32, self.remote_size.1.max(1) as f32);
+        match self.scaling {
+            Scaling::Stretch => view,
+            Scaling::Fit => {
+                let k = (view.width() / fw).min(view.height() / fh);
+                Rect::from_center_size(view.center(), Vec2::new(fw * k, fh * k))
+            }
+            Scaling::Actual => {
+                let size = Vec2::new(fw, fh) / ppp;
+                let rel = pointer.unwrap_or(view.center()) - view.min;
+                let axis = |view_len: f32, pic: f32, at: f32| {
+                    if pic <= view_len { (view_len - pic) / 2.0 } else { -(pic - view_len) * (at / view_len).clamp(0.0, 1.0) }
+                };
+                let off = Vec2::new(axis(view.width(), size.x, rel.x), axis(view.height(), size.y, rel.y));
+                Rect::from_min_size(view.min + off, size)
+            }
+        }
+    }
+
+    fn release_buttons(&mut self) {
+        for b in self.buttons.drain() {
+            self.viewer.send_mouse_button(b, false, self.last_mouse.0, self.last_mouse.1);
+        }
+    }
+
+    fn forward_mouse(&mut self, ctx: &egui::Context, pic: Rect, cursor: u8) {
+        let over_ui = |pos: Pos2| ctx.layer_id_at(pos).is_some_and(|l| l.order != egui::Order::Background);
+        let norm = |pos: Pos2| {
+            let f = |v: f32, min: f32, len: f32| (((v - min) / len.max(1.0)).clamp(0.0, 1.0) * 65535.0).round() as u16;
+            (f(pos.x, pic.left(), pic.width()), f(pos.y, pic.top(), pic.height()))
+        };
+
+        if let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) {
+            let inside = pic.contains(pos) && !over_ui(pos);
+            if inside && ctx.input(|i| i.pointer.has_pointer()) {
+                ctx.set_cursor_icon(egui_cursor(cursor));
+            }
+            if inside || !self.buttons.is_empty() {
+                let at = norm(pos);
+                if at != self.last_mouse {
+                    let wait = Duration::from_millis(8).saturating_sub(self.last_mouse_send.elapsed());
+                    if wait.is_zero() {
+                        self.last_mouse = at;
+                        self.last_mouse_send = Instant::now();
+                        self.viewer.send_mouse_move(at.0, at.1);
+                    } else {
+                        ctx.request_repaint_after(wait); // the final position must always arrive
+                    }
                 }
             }
         }
 
-        let events = ctx.input(|i| i.events.clone());
-        let mods = ctx.input(|i| i.modifiers);
-
-        let cur_mods = (mods.ctrl, mods.shift, mods.alt, mods.mac_cmd);
-        if cur_mods.0 != self.prev_mods.0 {
-            viewer.send_key_event(0x11, 0, !cur_mods.0, false);
-        }
-        if cur_mods.1 != self.prev_mods.1 {
-            viewer.send_key_event(0x10, 0, !cur_mods.1, false);
-        }
-        if cur_mods.2 != self.prev_mods.2 {
-            viewer.send_key_event(0x12, 0, !cur_mods.2, false);
-        }
-        self.prev_mods = cur_mods;
-
-        for ev in events {
+        for ev in ctx.input(|i| i.events.clone()) {
             match ev {
                 egui::Event::PointerButton { pos, button, pressed, .. } => {
-                    if !draw_rect.contains(pos) && pressed {
-                        continue;
-                    }
-                    let nx = (((pos.x - draw_rect.left()) / draw_rect.width().max(1.0)).clamp(0.0, 1.0) * 65535.0).round() as u16;
-                    let ny = (((pos.y - draw_rect.top()) / draw_rect.height().max(1.0)).clamp(0.0, 1.0) * 65535.0).round() as u16;
-                    self.last_mouse_norm = (nx, ny);
-                    let proto_btn = match button {
+                    let b = match button {
                         PointerButton::Primary => MOUSE_LEFT,
                         PointerButton::Secondary => MOUSE_RIGHT,
                         PointerButton::Middle => MOUSE_MIDDLE,
                         PointerButton::Extra1 => MOUSE_X1,
                         PointerButton::Extra2 => MOUSE_X2,
                     };
-                    viewer.send_mouse_button(proto_btn, pressed, nx, ny);
+                    // Only clicks that start on the picture belong to the other PC.
+                    let ours = if pressed { pic.contains(pos) && !over_ui(pos) && self.buttons.insert(b) } else { self.buttons.remove(&b) };
+                    if ours {
+                        self.last_mouse = norm(pos);
+                        self.viewer.send_mouse_button(b, pressed, self.last_mouse.0, self.last_mouse.1);
+                    }
                 }
                 egui::Event::MouseWheel { unit, delta, .. } => {
+                    if ctx.input(|i| i.pointer.latest_pos()).is_none_or(over_ui) {
+                        continue;
+                    }
                     let scale = match unit {
                         MouseWheelUnit::Line => 120.0,
                         MouseWheelUnit::Page => 360.0,
                         MouseWheelUnit::Point => 3.0,
                     };
-                    let dx = (delta.x * scale).clamp(-1200.0, 1200.0) as i16;
-                    let dy = (delta.y * scale).clamp(-1200.0, 1200.0) as i16;
-                    if dx != 0 || dy != 0 {
-                        viewer.send_mouse_wheel(dx, dy);
-                    }
-                }
-                egui::Event::Copy => {
-                    let need_ctrl = !self.prev_mods.0;
-                    if need_ctrl {
-                        viewer.send_key_event(0x11, 0, false, false);
-                    }
-                    viewer.send_key_event(0x43, 0, false, false);
-                    viewer.send_key_event(0x43, 0, true, false);
-                    if need_ctrl {
-                        viewer.send_key_event(0x11, 0, true, false);
-                    }
-                }
-                egui::Event::Cut => {
-                    let need_ctrl = !self.prev_mods.0;
-                    if need_ctrl {
-                        viewer.send_key_event(0x11, 0, false, false);
-                    }
-                    viewer.send_key_event(0x58, 0, false, false);
-                    viewer.send_key_event(0x58, 0, true, false);
-                    if need_ctrl {
-                        viewer.send_key_event(0x11, 0, true, false);
-                    }
-                }
-                egui::Event::Paste(_) => {
-                    if let Some(cur_clip) = input::get_clipboard_text() {
-                        if !cur_clip.is_empty() && cur_clip != self.last_local_clip {
-                            self.last_local_clip = cur_clip;
-                            viewer.push_clipboard_to_host();
-                        }
-                    }
-                    let need_ctrl = !self.prev_mods.0;
-                    if need_ctrl {
-                        viewer.send_key_event(0x11, 0, false, false);
-                    }
-                    viewer.send_key_event(0x56, 0, false, false);
-                    viewer.send_key_event(0x56, 0, true, false);
-                    if need_ctrl {
-                        viewer.send_key_event(0x11, 0, true, false);
-                    }
-                }
-                egui::Event::Key { key, pressed, repeat, .. } => {
-                    if repeat && !pressed {
-                        continue;
-                    }
-                    if let Some((vk, ext)) = egui_key_to_vk(key) {
-                        if pressed {
-                            self.pressed_vks.insert(vk);
-                        } else {
-                            self.pressed_vks.remove(&vk);
-                        }
-                        viewer.send_key_event(vk, 0, !pressed, ext);
+                    // Touchpads send tiny steps; collect them instead of rounding them away.
+                    self.wheel_rest += delta * scale;
+                    let whole = Vec2::new(self.wheel_rest.x.trunc().clamp(-1200.0, 1200.0), self.wheel_rest.y.trunc().clamp(-1200.0, 1200.0));
+                    if whole != Vec2::ZERO {
+                        self.wheel_rest -= whole;
+                        self.viewer.send_mouse_wheel(whole.x as i16, whole.y as i16);
                     }
                 }
                 _ => {}
             }
         }
     }
+
+    // ------------------------------------------------------------ connecting / errors
+
+    fn message_screen(&mut self, ui: &mut egui::Ui, tel: &ViewerTelemetry) {
+        let p = pal();
+        let ctx = ui.ctx().clone();
+        let bad = matches!(tel.state, ViewerState::Error | ViewerState::Disconnected);
+        let auto = self.retry_at.is_some();
+        let want_pass = tel.trouble == Trouble::WrongPassword;
+        let height = if want_pass { 250.0 } else if bad { 170.0 } else { 90.0 };
+        let area = Rect::from_center_size(ui.max_rect().center(), Vec2::new(440.0f32.min(ui.available_width() - 32.0), height));
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Center)), |ui| {
+            if !bad || auto {
+                ui.add(egui::Spinner::new().size(26.0).color(p.acc));
+            } else {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+                theme::icon_at(ui.painter(), r.center(), if want_pass { icons::LOCK } else { icons::UNPLUG }, 28.0, p.err);
+            }
+            ui.add_space(12.0);
+            let msg = if auto {
+                format!("{} {} ({}/{})", tel.status_message, self.tr("Đang tự nối lại...", "Reconnecting..."), self.retries, MAX_RETRIES)
+            } else {
+                tel.status_message.clone()
+            };
+            let galley = ui.painter().layout(msg, theme::medium(15.0), p.text, ui.available_width());
+            let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), galley.size().y), Sense::hover());
+            ui.painter().galley(Pos2::new(r.center().x - galley.size().x / 2.0, r.top()), galley, p.text);
+            if !bad || auto {
+                return;
+            }
+            ui.add_space(18.0);
+            let mut go = false;
+            if want_pass {
+                let mut paste = false;
+                let r = theme::field(
+                    ui,
+                    &mut self.new_pass,
+                    if self.en { "Password" } else { "Mật khẩu" },
+                    false,
+                    FontId::new(16.0, theme::medium(16.0).family),
+                    32.0,
+                    |ui| paste = theme::icon_btn(ui, icons::CLIPBOARD_PASTE, if self.en { "Paste" } else { "Dán" }, 32.0, Kind::Ghost).clicked(),
+                );
+                if paste {
+                    let clip = input::get_clipboard_text().unwrap_or_default();
+                    self.new_pass = parse_smart_credentials(&clip).1.unwrap_or_else(|| clip.trim().chars().take(64).collect());
+                }
+                go |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                ui.add_space(12.0);
+            }
+            ui.horizontal(|ui| {
+                let w = 150.0;
+                ui.add_space((ui.available_width() - w * 2.0 - 8.0) / 2.0);
+                let ready = !want_pass || !self.new_pass.trim().is_empty();
+                go |= Btn::new(self.tr("Kết nối lại", "Reconnect")).kind(Kind::Primary).width(w).enabled(ready).show(ui).clicked();
+                if Btn::new(self.tr("Đóng", "Close")).width(w).show(ui).clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+                if go && ready {
+                    if want_pass {
+                        self.payload.password = self.new_pass.trim().to_string();
+                    }
+                    self.retries = 0;
+                    self.reconnect(&ctx);
+                }
+            });
+        });
+    }
+
+    fn banner(&self, ctx: &egui::Context, text: &str) {
+        let p = pal();
+        egui::Area::new(egui::Id::new("banner")).order(egui::Order::Middle).interactable(false).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -24.0]).show(ctx, |ui| {
+            Frame::none().fill(p.card).stroke(Stroke::new(1.0_f32, p.warn)).rounding(Rounding::same(10.0)).inner_margin(Margin::symmetric(16.0, 10.0)).show(ui, |ui| {
+                ui.set_max_width(560.0);
+                theme::wrapped(ui, text, theme::medium(13.5), p.text);
+            });
+        });
+    }
+}
+
+fn connect(payload: &ViewerLaunchPayload, monitor: i32, preset: u8, sharpen: bool, en: bool, ctx: &egui::Context) -> ViewerSession {
+    let (mw, fps, kbps) = preset_params(preset);
+    ViewerSession::connect(
+        payload.id9.clone(),
+        payload.password.clone(),
+        payload.custom_server_url.clone(),
+        Some((monitor as i8, mw, fps, kbps)),
+        sharpen,
+        en,
+        ctx.clone(),
+    )
+}
+
+fn egui_cursor(c: u8) -> CursorIcon {
+    match c {
+        CURSOR_TEXT => CursorIcon::Text,
+        CURSOR_HAND => CursorIcon::PointingHand,
+        CURSOR_WAIT => CursorIcon::Wait,
+        CURSOR_PROGRESS => CursorIcon::Progress,
+        CURSOR_CROSS => CursorIcon::Crosshair,
+        CURSOR_SIZE_NWSE => CursorIcon::ResizeNwSe,
+        CURSOR_SIZE_NESW => CursorIcon::ResizeNeSw,
+        CURSOR_SIZE_WE => CursorIcon::ResizeHorizontal,
+        CURSOR_SIZE_NS => CursorIcon::ResizeVertical,
+        CURSOR_SIZE_ALL => CursorIcon::Move,
+        CURSOR_NO => CursorIcon::NotAllowed,
+        CURSOR_HELP => CursorIcon::Help,
+        CURSOR_IN_VIDEO => CursorIcon::None,
+        _ => CursorIcon::Default,
+    }
 }
 
 impl eframe::App for RemoteViewerApp {
+    #[cfg(feature = "devtest")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.script.feed(ctx, raw);
+    }
+
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let mut should_close = false;
-        let mut should_retry = false;
+        let tel = self.viewer.telemetry();
+        let live = tel.state == ViewerState::Connected;
 
-        let tel = match self.viewer.as_ref() {
-            Some(v) => v.telemetry(),
-            None => return,
-        };
-
-        if tel.state == ViewerState::Connected {
-            if !self.recorded_peer {
-                self.recorded_peer = true;
-                let mut cfg = RemoteConfig::load_or_create();
-                cfg.record_peer(&self.payload.id9, &tel.host_name);
-            }
-            if !self.title_updated && !tel.host_name.is_empty() {
-                self.title_updated = true;
-                ctx.send_viewport_cmd(ViewportCommand::Title(format!(
-                    "QR Share Remote — {}",
-                    tel.host_name
-                )));
+        if live && !self.recorded_peer {
+            self.recorded_peer = true;
+            RemoteConfig::load_or_create().record_peer(&self.payload.id9, &tel.host_name);
+            ctx.send_viewport_cmd(ViewportCommand::Title(format!("{} — QR Share", tel.host_name)));
+        }
+        if let Some(f) = self.viewer.take_latest_frame() {
+            self.remote_size = (f.width, f.height);
+            self.retries = 0;
+            match self.texture.as_mut() {
+                Some(tex) => tex.set(f.image, VIDEO_TEX_OPTIONS),
+                None => self.texture = Some(ctx.load_texture("remote_screen", f.image, VIDEO_TEX_OPTIONS)),
             }
         }
 
-        if let Some(ref v) = self.viewer {
-            if let Some(frame) = v.take_latest_frame() {
-                self.remote_size = (frame.width, frame.height);
-                match self.remote_texture.as_mut() {
-                    Some(tex) => tex.set(frame.image, VIDEO_TEX_OPTIONS),
-                    None => {
-                        self.remote_texture = Some(ctx.load_texture("remote_screen", frame.image, VIDEO_TEX_OPTIONS));
-                    }
-                }
+        // The line dropped: try again a few times before bothering anyone.
+        let worth_it = tel.state == ViewerState::Disconnected && tel.trouble == Trouble::Lost
+            || tel.state == ViewerState::Error && self.retries > 0 && matches!(tel.trouble, Trouble::NotFound | Trouble::NoInternet | Trouble::Blocked);
+        if worth_it && self.retry_at.is_none() && self.retries < MAX_RETRIES {
+            self.retries += 1;
+            self.retry_at = Some(Instant::now() + Duration::from_secs(if self.retries == 1 { 1 } else { 4 }));
+        }
+        if let Some(at) = self.retry_at {
+            if Instant::now() >= at {
+                self.reconnect(ctx);
+            } else {
+                ctx.request_repaint_after(at - Instant::now());
             }
         }
 
-        let hover_y = ctx.input(|i| i.pointer.hover_pos().map(|p| p.y));
-        let any_popup = ctx.memory(|m| m.any_popup_open());
-        if self.is_fullscreen {
-            if any_popup || hover_y.map(|y| y <= 12.0).unwrap_or(false) {
-                self.fullscreen_bar_open = true;
-            } else if hover_y.map(|y| y > 48.0).unwrap_or(false) {
-                self.fullscreen_bar_open = false;
+        if ctx.input(|i| i.key_pressed(Key::F11)) {
+            let on = !self.fullscreen;
+            self.set_fullscreen(ctx, on);
+        }
+        if !self.fullscreen {
+            self.window_bar(ctx, &tel);
+        }
+
+        egui::CentralPanel::default().frame(Frame::none().fill(Color32::BLACK)).show(ctx, |ui| {
+            let view = ui.max_rect();
+            let pic = self.draw_rect(view, ctx.pixels_per_point(), ctx.input(|i| i.pointer.latest_pos()));
+            let showing = live && self.texture.is_some();
+            if let Some(tex) = &self.texture {
+                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                ui.painter().with_clip_rect(view).image(tex.id(), pic, uv, if live { Color32::WHITE } else { Color32::from_gray(50) });
+            } else {
+                ui.painter().rect_filled(view, Rounding::ZERO, pal().bg);
             }
-        } else {
-            self.fullscreen_bar_open = true;
-        }
 
-        if !self.is_fullscreen || self.fullscreen_bar_open || tel.state != ViewerState::Connected {
-            let connecting_lbl = self.tr("Đang kết nối...", "Connecting...");
-            let en = self.en;
-            egui::TopBottomPanel::top("remote_toolbar")
-                .frame(
-                    Frame::none()
-                        .fill(Color32::from_rgb(13, 19, 32))
-                        .inner_margin(egui::Margin::symmetric(12.0, 5.0))
-                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE)),
-                )
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        draw_brand_badge(ui, 20.0);
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(if tel.host_name.is_empty() { connecting_lbl } else { &tel.host_name })
-                                .strong()
-                                .size(12.5)
-                                .color(TEXT_MAIN),
-                        );
-
-                        ui.add_space(6.0);
-
-                        if tel.state == ViewerState::Connected {
-                            let ping_color = if tel.ping_ms <= 30 {
-                                ACCENT_GREEN
-                            } else if tel.ping_ms <= 80 {
-                                ACCENT_CYAN
-                            } else {
-                                ACCENT_AMBER
-                            };
-                            let badge = Frame::none()
-                                .fill(BG_INPUT)
-                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                .rounding(Rounding::same(7.0))
-                                .inner_margin(egui::Margin::symmetric(9.0, 3.0))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "● {} • {}×{} • {} ms • {} FPS • {:.1} Mbps",
-                                            tel.link_label,
-                                            self.remote_size.0,
-                                            self.remote_size.1,
-                                            tel.ping_ms,
-                                            tel.fps,
-                                            tel.kbps as f32 / 1000.0
-                                        ))
-                                        .monospace()
-                                        .size(11.0)
-                                        .color(ping_color),
-                                    );
-                                });
-                            if !tel.encoder_name.is_empty() {
-                                badge.response.on_hover_text(format!("GPU Encoder: {}", tel.encoder_name));
-                            }
-
-                            ui.add_space(4.0);
-
-                            if tel.monitors.len() > 1 {
-                                let mon_lbl = if en {
-                                    format!("Display {}", self.selected_monitor + 1)
-                                } else {
-                                    format!("Màn {}", self.selected_monitor + 1)
-                                };
-                                egui::ComboBox::from_id_salt("mon_combo")
-                                    .selected_text(RichText::new(mon_lbl).size(11.5).color(TEXT_MAIN))
-                                    .width(82.0)
-                                    .show_ui(ui, |ui| {
-                                        for m in &tel.monitors {
-                                            if ui.selectable_value(&mut self.selected_monitor, m.index, &m.name).clicked() {
-                                                if let Some(ref v) = self.viewer {
-                                                    let (mw, fps, kbps) = self.quality_preset.params();
-                                                    v.send_config(self.selected_monitor as i8, mw, fps, kbps);
-                                                }
-                                            }
-                                        }
-                                    });
-                            }
-
-                            let old_preset = self.quality_preset;
-                            egui::ComboBox::from_id_salt("quality_combo")
-                                .selected_text(RichText::new(self.quality_preset.label(en)).size(11.5).color(TEXT_MAIN))
-                                .width(190.0)
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut self.quality_preset, QualityPreset::Sharp1080p30, QualityPreset::Sharp1080p30.label(en));
-                                    ui.selectable_value(&mut self.quality_preset, QualityPreset::Fast720p30, QualityPreset::Fast720p30.label(en));
-                                    ui.selectable_value(&mut self.quality_preset, QualityPreset::Smooth1080p60, QualityPreset::Smooth1080p60.label(en));
-                                    ui.selectable_value(&mut self.quality_preset, QualityPreset::Sharp2K30, QualityPreset::Sharp2K30.label(en));
-                                    ui.selectable_value(&mut self.quality_preset, QualityPreset::Native4K30, QualityPreset::Native4K30.label(en));
-                                });
-                            if self.quality_preset != old_preset {
-                                self.persist_quality();
-                                if let Some(ref v) = self.viewer {
-                                    let (mw, fps, kbps) = self.quality_preset.params();
-                                    v.send_config(self.selected_monitor as i8, mw, fps, kbps);
-                                }
-                            }
-
-                            let cas_txt = if en {
-                                if self.sharpen_text { "Sharp: On" } else { "Sharp: Off" }
-                            } else if self.sharpen_text {
-                                "Nét chữ: Bật"
-                            } else {
-                                "Nét chữ: Tắt"
-                            };
-                            let cas_btn = egui::Button::new(
-                                RichText::new(cas_txt)
-                                    .size(11.5)
-                                    .color(if self.sharpen_text { ACCENT_CYAN } else { TEXT_SUB }),
-                            )
-                            .fill(if self.sharpen_text { Color32::from_rgb(20, 44, 74) } else { BG_ELEVATED })
-                            .stroke(Stroke::new(1.0_f32, if self.sharpen_text { ACCENT_CYAN } else { BORDER_SUBTLE }))
-                            .rounding(Rounding::same(7.0));
-                            if ui.add_sized([88.0, 24.0], cas_btn).clicked() {
-                                self.sharpen_text = !self.sharpen_text;
-                                self.persist_quality();
-                                if let Some(ref v) = self.viewer {
-                                    v.set_sharpen(self.sharpen_text);
-                                }
-                            }
-
-                            let menu_lbl = if en { "Keys & Clipboard ▾" } else { "Phím tắt & Clipboard ▾" };
-                            ui.menu_button(RichText::new(menu_lbl).size(11.5).color(TEXT_MAIN), |ui| {
-                                if let Some(ref v) = self.viewer {
-                                    if ui.button(if en { "Send Windows key (Start)" } else { "Gửi phím Windows (Start)" }).clicked() {
-                                        v.send_special_action(ACTION_WIN_KEY);
-                                        ui.close_menu();
-                                    }
-                                    if ui.button(if en { "Send Alt + Tab" } else { "Gửi Alt + Tab" }).clicked() {
-                                        v.send_special_action(ACTION_ALT_TAB);
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("Task Manager (Ctrl+Shift+Esc)").clicked() {
-                                        v.send_special_action(ACTION_TASK_MANAGER);
-                                        ui.close_menu();
-                                    }
-                                    if ui.button(if en { "Show Desktop (Win + D)" } else { "Hiện Desktop (Win + D)" }).clicked() {
-                                        v.send_special_action(ACTION_SHOW_DESKTOP);
-                                        ui.close_menu();
-                                    }
-                                    ui.separator();
-                                    if ui.button(if en { "Send Clipboard → Host PC" } else { "Gửi Clipboard máy này → Máy chính" }).clicked() {
-                                        v.push_clipboard_to_host();
-                                        ui.close_menu();
-                                    }
-                                    if ui.button(if en { "Get Clipboard ← Host PC" } else { "Lấy Clipboard Máy chính → Máy này" }).clicked() {
-                                        v.pull_clipboard_from_host();
-                                        ui.close_menu();
-                                    }
-                                    ui.separator();
-                                    if ui.button(if en { "Refresh Frame (Keyframe)" } else { "Làm mới khung hình (Keyframe)" }).clicked() {
-                                        v.request_keyframe();
-                                        ui.close_menu();
-                                    }
-                                    if ui.button(if en { "Lock Host & Close" } else { "Khóa máy chính & Thoát" }).clicked() {
-                                        v.send_special_action(ACTION_LOCK_HOST);
-                                        should_close = true;
-                                        ui.close_menu();
-                                    }
-                                }
-                            });
-
-                            let fs_txt = if en {
-                                if self.is_fullscreen { "Exit Full (F11)" } else { "Fullscreen (F11)" }
-                            } else if self.is_fullscreen {
-                                "Thu nhỏ (F11)"
-                            } else {
-                                "Toàn màn hình (1:1)"
-                            };
-                            let fs_btn = egui::Button::new(RichText::new(fs_txt).size(11.5).color(TEXT_MAIN))
-                                .fill(BG_ELEVATED)
-                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                .rounding(Rounding::same(7.0));
-                            if ui.add_sized([124.0, 24.0], fs_btn).clicked() {
-                                self.is_fullscreen = !self.is_fullscreen;
-                                self.fullscreen_bar_open = false;
-                                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.is_fullscreen));
-                            }
-                        }
-
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let disc_txt = if en { "Disconnect" } else { "Ngắt kết nối" };
-                            let disc = egui::Button::new(RichText::new(disc_txt).strong().size(11.5).color(Color32::WHITE))
-                                .fill(ACCENT_RED)
-                                .rounding(Rounding::same(7.0));
-                            if ui.add_sized([94.0, 24.0], disc).clicked() {
-                                should_close = true;
-                            }
-                        });
-                    });
-                });
-        }
-
-        let retry_lbl = self.tr("Thử kết nối lại", "Reconnect");
-        let close_lbl = self.tr("Đóng cửa sổ", "Close window");
-
-        egui::CentralPanel::default()
-            .frame(Frame::none().fill(Color32::from_rgb(6, 9, 16)))
-            .show(ctx, |ui| {
-                if tel.state != ViewerState::Connected || self.remote_texture.is_none() {
-                    ui.centered_and_justified(|ui| {
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(180.0);
-                            if tel.state == ViewerState::Connecting {
-                                ui.spinner();
-                                ui.add_space(14.0);
-                            }
-                            let col = match tel.state {
-                                ViewerState::Error | ViewerState::Disconnected => ACCENT_RED,
-                                _ => TEXT_MAIN,
-                            };
-                            ui.label(RichText::new(&tel.status_message).size(15.5).strong().color(col));
-                            if tel.state == ViewerState::Error || tel.state == ViewerState::Disconnected {
-                                ui.add_space(18.0);
-                                ui.horizontal(|ui| {
-                                    ui.add_space((ui.available_width() - 320.0).max(0.0) * 0.5);
-                                    let retry = egui::Button::new(RichText::new(retry_lbl).strong().color(Color32::WHITE))
-                                        .fill(ACCENT_BLUE)
-                                        .rounding(Rounding::same(9.0));
-                                    if ui.add_sized([150.0, 36.0], retry).clicked() {
-                                        should_retry = true;
-                                    }
-                                    ui.add_space(10.0);
-                                    let close = egui::Button::new(RichText::new(close_lbl).color(TEXT_MAIN))
-                                        .fill(BG_ELEVATED)
-                                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                        .rounding(Rounding::same(9.0));
-                                    if ui.add_sized([150.0, 36.0], close).clicked() {
-                                        should_close = true;
-                                    }
-                                });
-                            }
-                        });
-                    });
-                    return;
+            let focused = ctx.input(|i| i.focused);
+            let popup = ctx.memory(|m| m.any_popup_open());
+            let control = showing && focused && !self.view_only;
+            keyhook::set_capture(control && !popup, self.fullscreen);
+            if control && !popup {
+                self.forward_mouse(ctx, pic.intersect(view), tel.cursor);
+            } else {
+                self.release_buttons();
+            }
+            if !showing {
+                if self.texture.is_some() {
+                    let r = Rect::from_center_size(view.center(), Vec2::new(500.0, 300.0));
+                    ui.painter().rect_filled(r, Rounding::same(14.0), pal().card);
                 }
+                self.message_screen(ui, &tel);
+            }
+        });
 
-                let avail = ui.available_rect_before_wrap();
-                let (fw, fh) = self.remote_size;
-                let aspect = (fw as f32) / (fh.max(1) as f32);
-                let avail_aspect = avail.width() / avail.height().max(1.0);
-                let (dw, dh) = if avail_aspect > aspect {
-                    (avail.height() * aspect, avail.height())
-                } else {
-                    (avail.width(), avail.width() / aspect)
-                };
-                let draw_rect = egui::Rect::from_center_size(avail.center(), Vec2::new(dw, dh));
-
-                if let Some(ref tex) = self.remote_texture {
-                    ui.painter().image(
-                        tex.id(),
-                        draw_rect,
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                }
-
-                let resp = ui.allocate_rect(draw_rect, Sense::click_and_drag());
-                if resp.clicked() || resp.dragged() || (!ctx.memory(|m| m.any_popup_open()) && !resp.has_focus()) {
-                    if !ctx.memory(|m| m.any_popup_open()) {
-                        resp.request_focus();
-                    }
-                }
-                if resp.has_focus() {
-                    ctx.memory_mut(|m| {
-                        m.set_focus_lock_filter(
-                            resp.id,
-                            EventFilter {
-                                tab: true,
-                                horizontal_arrows: true,
-                                vertical_arrows: true,
-                                escape: true,
-                            },
-                        );
-                    });
-                }
-                self.forward_viewport_input(ctx, draw_rect, &resp);
-            });
-
-        if should_retry {
-            self.reconnect(ctx);
+        if self.fullscreen {
+            self.floating_bar(ctx, &tel);
         }
-        if should_close {
-            self.close_window(ctx);
+        if live && tel.host_blocked {
+            self.banner(ctx, self.tr(
+                "Máy kia đang ở màn hình khoá hoặc hộp xin quyền Admin. Windows chỉ cho bấm trực tiếp trên máy đó.",
+                "The other PC shows its lock screen or an admin prompt. Windows only accepts clicks made on that PC itself.",
+            ));
+        } else if live && tel.silent_ms > 3000 {
+            self.banner(ctx, self.tr("Mạng đang chập chờn, chờ máy kia phản hồi...", "Unstable network, waiting for the other PC..."));
         }
-
         if tel.state == ViewerState::Connecting {
             ctx.request_repaint_after(Duration::from_millis(60));
         }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if let Some(v) = self.viewer.take() {
-            v.disconnect();
-        }
+        keyhook::set_capture(false, false);
+        std::thread::sleep(Duration::from_millis(20));
+        self.viewer.disconnect();
     }
-}
-
-fn draw_brand_badge(ui: &mut egui::Ui, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(rect, Rounding::same(size * 0.26), ACCENT_BLUE);
-    p.rect_stroke(rect, Rounding::same(size * 0.26), Stroke::new(1.0_f32, ACCENT_CYAN));
-    let s = size;
-    let x0 = rect.left();
-    let y0 = rect.top();
-    let top_tri = vec![
-        Pos2::new(x0 + s * 0.57, y0 + s * 0.16),
-        Pos2::new(x0 + s * 0.28, y0 + s * 0.54),
-        Pos2::new(x0 + s * 0.53, y0 + s * 0.54),
-    ];
-    let bot_tri = vec![
-        Pos2::new(x0 + s * 0.43, y0 + s * 0.84),
-        Pos2::new(x0 + s * 0.72, y0 + s * 0.46),
-        Pos2::new(x0 + s * 0.47, y0 + s * 0.46),
-    ];
-    p.add(Shape::convex_polygon(top_tri, Color32::WHITE, Stroke::NONE));
-    p.add(Shape::convex_polygon(bot_tri, Color32::WHITE, Stroke::NONE));
-}
-
-pub(crate) fn build_viewer_icon() -> egui::IconData {
-    let w = 32usize;
-    let h = 32usize;
-    let mut rgba = vec![0u8; w * h * 4];
-    for y in 0..h {
-        for x in 0..w {
-            let idx = (y * w + x) * 4;
-            let dx = (x as f32 - 15.5).abs();
-            let dy = (y as f32 - 15.5).abs();
-            let inside = dx <= 14.0 && dy <= 14.0 && !(dx > 11.0 && dy > 11.0 && (dx - 11.0).hypot(dy - 11.0) > 3.0);
-            if !inside {
-                continue;
-            }
-            let bolt = (y >= 5 && y <= 17 && x as i32 >= (18 - (y as i32 - 5) / 2) && x as i32 <= (22 - (y as i32 - 5) / 2))
-                || (y >= 14 && y <= 17 && x >= 11 && x <= 21)
-                || (y >= 15 && y <= 27 && x as i32 >= (16 - (y as i32 - 15) / 2) && x as i32 <= (20 - (y as i32 - 15) / 2));
-
-            if bolt {
-                rgba[idx] = 255;
-                rgba[idx + 1] = 255;
-                rgba[idx + 2] = 255;
-                rgba[idx + 3] = 255;
-            } else {
-                let t = (x + y) as f32 / 62.0;
-                rgba[idx] = (0.0 + t * 38.0) as u8;
-                rgba[idx + 1] = (113.0 + t * 68.0) as u8;
-                rgba[idx + 2] = (227.0 + t * 20.0) as u8;
-                rgba[idx + 3] = 255;
-            }
-        }
-    }
-    egui::IconData {
-        rgba,
-        width: w as u32,
-        height: h as u32,
-    }
-}
-
-pub(crate) fn setup_vietnamese_fonts(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
-    if let Ok(segoe) = std::fs::read("C:\\Windows\\Fonts\\segoeui.ttf") {
-        fonts.font_data.insert("segoe_ui".to_owned(), FontData::from_owned(segoe));
-        fonts
-            .families
-            .entry(FontFamily::Proportional)
-            .or_default()
-            .insert(0, "segoe_ui".to_owned());
-    }
-    if let Ok(consola) = std::fs::read("C:\\Windows\\Fonts\\consola.ttf") {
-        fonts.font_data.insert("consolas".to_owned(), FontData::from_owned(consola));
-        fonts
-            .families
-            .entry(FontFamily::Monospace)
-            .or_default()
-            .insert(0, "consolas".to_owned());
-    }
-    ctx.set_fonts(fonts);
-}
-
-fn apply_viewer_theme(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.window_fill = BG_WINDOW;
-    visuals.panel_fill = BG_WINDOW;
-    visuals.extreme_bg_color = BG_INPUT;
-    visuals.faint_bg_color = BG_CARD;
-    visuals.popup_shadow = egui::epaint::Shadow {
-        offset: egui::vec2(0.0, 4.0),
-        blur: 14.0,
-        spread: 0.0,
-        color: Color32::from_black_alpha(120),
-    };
-    visuals.widgets.noninteractive.bg_fill = BG_CARD;
-    visuals.widgets.noninteractive.weak_bg_fill = BG_CARD;
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_MAIN);
-    visuals.widgets.inactive.bg_fill = BG_ELEVATED;
-    visuals.widgets.inactive.weak_bg_fill = BG_ELEVATED;
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_MAIN);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-    visuals.widgets.inactive.rounding = Rounding::same(8.0);
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(33, 45, 74);
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(33, 45, 74);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
-    visuals.widgets.hovered.rounding = Rounding::same(8.0);
-    visuals.widgets.active.bg_fill = ACCENT_BLUE;
-    visuals.widgets.active.weak_bg_fill = ACCENT_BLUE;
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.widgets.active.rounding = Rounding::same(8.0);
-    visuals.widgets.open.bg_fill = Color32::from_rgb(30, 42, 68);
-    visuals.widgets.open.weak_bg_fill = Color32::from_rgb(30, 42, 68);
-    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
-    visuals.widgets.open.rounding = Rounding::same(8.0);
-    visuals.selection.bg_fill = Color32::from_rgb(0, 74, 153);
-    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_CYAN);
-    ctx.set_theme(egui::Theme::Dark);
-    ctx.set_visuals_of(egui::Theme::Dark, visuals.clone());
-    ctx.set_visuals_of(egui::Theme::Light, visuals);
-}
-
-fn egui_key_to_vk(key: Key) -> Option<(u16, bool)> {
-    let v = match key {
-        Key::ArrowDown => (0x28, true),
-        Key::ArrowLeft => (0x25, true),
-        Key::ArrowRight => (0x27, true),
-        Key::ArrowUp => (0x26, true),
-        Key::Escape => (0x1B, false),
-        Key::Tab => (0x09, false),
-        Key::Backspace => (0x08, false),
-        Key::Enter => (0x0D, false),
-        Key::Space => (0x20, false),
-        Key::Insert => (0x2D, true),
-        Key::Delete => (0x2E, true),
-        Key::Home => (0x24, true),
-        Key::End => (0x23, true),
-        Key::PageUp => (0x21, true),
-        Key::PageDown => (0x22, true),
-        Key::Minus => (0xBD, false),
-        Key::Plus | Key::Equals => (0xBB, false),
-        Key::Comma => (0xBC, false),
-        Key::Period => (0xBE, false),
-        Key::Slash => (0xBF, false),
-        Key::Backslash => (0xDC, false),
-        Key::Semicolon => (0xBA, false),
-        Key::Quote => (0xDE, false),
-        Key::OpenBracket => (0xDB, false),
-        Key::CloseBracket => (0xDD, false),
-        Key::Backtick => (0xC0, false),
-        Key::Num0 => (0x30, false),
-        Key::Num1 => (0x31, false),
-        Key::Num2 => (0x32, false),
-        Key::Num3 => (0x33, false),
-        Key::Num4 => (0x34, false),
-        Key::Num5 => (0x35, false),
-        Key::Num6 => (0x36, false),
-        Key::Num7 => (0x37, false),
-        Key::Num8 => (0x38, false),
-        Key::Num9 => (0x39, false),
-        Key::A => (0x41, false),
-        Key::B => (0x42, false),
-        Key::C => (0x43, false),
-        Key::D => (0x44, false),
-        Key::E => (0x45, false),
-        Key::F => (0x46, false),
-        Key::G => (0x47, false),
-        Key::H => (0x48, false),
-        Key::I => (0x49, false),
-        Key::J => (0x4A, false),
-        Key::K => (0x4B, false),
-        Key::L => (0x4C, false),
-        Key::M => (0x4D, false),
-        Key::N => (0x4E, false),
-        Key::O => (0x4F, false),
-        Key::P => (0x50, false),
-        Key::Q => (0x51, false),
-        Key::R => (0x52, false),
-        Key::S => (0x53, false),
-        Key::T => (0x54, false),
-        Key::U => (0x55, false),
-        Key::V => (0x56, false),
-        Key::W => (0x57, false),
-        Key::X => (0x58, false),
-        Key::Y => (0x59, false),
-        Key::Z => (0x5A, false),
-        Key::F1 => (0x70, false),
-        Key::F2 => (0x71, false),
-        Key::F3 => (0x72, false),
-        Key::F4 => (0x73, false),
-        Key::F5 => (0x74, false),
-        Key::F6 => (0x75, false),
-        Key::F7 => (0x76, false),
-        Key::F8 => (0x77, false),
-        Key::F9 => (0x78, false),
-        Key::F10 => (0x79, false),
-        Key::F12 => (0x7B, false),
-        _ => return None,
-    };
-    Some(v)
 }

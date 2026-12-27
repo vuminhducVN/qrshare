@@ -5,11 +5,12 @@ use crate::remote::crypto::{b64_decode, b64_encode, random_id9, EphemeralKeypair
 use crate::remote::protocol::*;
 use crate::remote::signaling::{
     derive_relay_token, now_unix_sec, publish_wan_offer, send_lan_offer, wait_for_wan_answer, ConnectionOffer,
-    SignalingConfig,
+    OfferReply, SignalingConfig,
 };
-use crate::remote::stun::{discover_lan_ipv4, probe_public_nat};
-use crate::remote::transport::{establish_udp_peer, PeerChannel, RelayConfig, VideoReassembler};
-use crate::remote::upnp::try_upnp_map_udp;
+use crate::remote::stun::discover_lan_ipv4;
+use crate::remote::reliable::{parse_ack, push_clipboard, ReliableTx};
+use crate::remote::transport::{establish_udp_peer, recv_wait, LinkType, PeerChannel, RelayConfig, VideoReassembler};
+use crate::remote::upnp::look_outside;
 use jni::objects::{GlobalRef, JValue};
 use jni::JavaVM;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
@@ -26,6 +27,19 @@ pub const STATE_CONNECTING: i32 = 0;
 pub const STATE_CONNECTED: i32 = 1;
 pub const STATE_DISCONNECTED: i32 = 2;
 pub const STATE_ERROR: i32 = 3;
+pub const STATE_LOST: i32 = 4;
+pub const STATE_REFUSED: i32 = 5;
+
+/// (monitor, width, fps, kbps). Width <= 0 = automatic, minus the widest picture this phone decodes.
+pub type Quality = (i8, i32, u8, u16);
+
+fn quality_packet((monitor, width, fps, kbps): Quality, same_network: bool) -> Vec<u8> {
+    let (w, fps, kbps) = match width {
+        w if w > 0 => (w as u16, fps, kbps),
+        w => auto_quality(same_network, w.unsigned_abs() as u16),
+    };
+    build_set_config(monitor, w, fps, kbps)
+}
 
 struct ActiveSender {
     sock: UdpSocket,
@@ -36,17 +50,25 @@ struct ActiveSender {
 pub struct Session {
     stop: Arc<AtomicBool>,
     sender: Arc<Mutex<Option<ActiveSender>>>,
-    input_seq: AtomicU32,
+    /// Ordered and repeated until the PC confirms it: keys, clicks, text, clipboard.
+    tx: Arc<ReliableTx>,
+    host_caps: Arc<AtomicU32>,
+    same_network: Arc<AtomicBool>,
 }
 
 /// Calls back into the Java `Native.Callback` object from the worker thread.
 struct Cb {
     vm: JavaVM,
     obj: GlobalRef,
+    /// Set once Java has moved on; a session that is still winding down must not talk any more.
+    stop: Arc<AtomicBool>,
 }
 
 impl Cb {
     fn with_env<F: FnOnce(&mut jni::JNIEnv, &GlobalRef)>(&self, f: F) {
+        if self.stop.load(Ordering::Relaxed) {
+            return;
+        }
         if let Ok(mut env) = self.vm.attach_current_thread_as_daemon() {
             f(&mut env, &self.obj);
             if env.exception_check().unwrap_or(false) {
@@ -118,15 +140,28 @@ impl Session {
         password: String,
         server: String,
         device_name: String,
-        initial_config: (i8, u16, u8, u16),
+        initial_config: Quality,
         en: bool,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
-        let sender = Arc::new(Mutex::new(None));
+        let sender: Arc<Mutex<Option<ActiveSender>>> = Arc::new(Mutex::new(None));
+        let sender_tx = Arc::clone(&sender);
+        let tx = ReliableTx::start(Box::new(move |plain| {
+            if let Ok(g) = sender_tx.lock() {
+                if let Some(s) = g.as_ref() {
+                    if let Ok(wire) = s.cipher.encrypt_packet(plain) {
+                        let _ = s.peer.send(&s.sock, &wire);
+                    }
+                }
+            }
+        }));
+        let host_caps = Arc::new(AtomicU32::new(0));
+        let same_network = Arc::new(AtomicBool::new(false));
+        let (tx_c, caps_c, lan_c) = (Arc::clone(&tx), Arc::clone(&host_caps), Arc::clone(&same_network));
         let stop_c = Arc::clone(&stop);
         let sender_c = Arc::clone(&sender);
         let _ = thread::Builder::new().name("qrshare-viewer".into()).spawn(move || {
-            let cb = Cb { vm, obj: cb };
+            let cb = Cb { vm, obj: cb, stop: Arc::clone(&stop_c) };
             worker(
                 &cb,
                 id9,
@@ -136,15 +171,14 @@ impl Session {
                 initial_config,
                 &stop_c,
                 &sender_c,
+                &tx_c,
+                &caps_c,
+                &lan_c,
                 en,
             );
             *sender_c.lock().unwrap() = None;
         });
-        Self { stop, sender, input_seq: AtomicU32::new(1) }
-    }
-
-    fn next_seq(&self) -> u32 {
-        self.input_seq.fetch_add(1, Ordering::Relaxed)
+        Self { stop, sender, tx, host_caps, same_network }
     }
 
     pub fn mouse_move(&self, x: u16, y: u16) {
@@ -154,18 +188,15 @@ impl Session {
     pub fn mouse_button(&self, button: u8, down: bool, x: u16, y: u16) {
         // A move first so the click always lands where the finger/cursor is.
         self.send_unreliable(&build_mouse_move(x, y));
-        let seq = self.next_seq();
-        self.send_reliable_burst(&build_mouse_button(seq, button, down, x, y));
+        self.tx.push(|seq| build_mouse_button(seq, button, down, x, y));
     }
 
     pub fn mouse_wheel(&self, dx: i16, dy: i16) {
-        let seq = self.next_seq();
-        self.send_reliable_burst(&build_mouse_wheel(seq, dx, dy));
+        self.tx.push(|seq| build_mouse_wheel(seq, dx, dy));
     }
 
     pub fn key(&self, vk: u16, up: bool, extended: bool) {
-        let seq = self.next_seq();
-        self.send_reliable_burst(&build_key_event(seq, vk, 0, up, extended));
+        self.tx.push(|seq| build_key_event(seq, vk, 0, up, extended));
     }
 
     pub fn text(&self, t: &str) {
@@ -176,22 +207,24 @@ impl Session {
             while end > start && !t.is_char_boundary(end) {
                 end -= 1;
             }
-            let seq = self.next_seq();
-            self.send_reliable_burst(&build_text_input(seq, &t[start..end]));
+            self.tx.push(|seq| build_text_input(seq, &t[start..end]));
             start = end;
         }
     }
 
-    pub fn config(&self, monitor: i8, max_width: u16, fps: u8, kbps: u16) {
-        self.send_reliable_burst(&build_set_config(monitor, max_width, fps, kbps));
+    pub fn config(&self, monitor: i8, max_width: i32, fps: u8, kbps: u16) {
+        let q = quality_packet((monitor, max_width, fps, kbps), self.same_network.load(Ordering::Relaxed));
+        self.send_reliable_burst(&q);
     }
 
     pub fn special(&self, action: u8) {
-        let seq = self.next_seq();
-        self.send_reliable_burst(&build_special_action(seq, action));
+        self.tx.push(|seq| build_special_action(seq, action));
     }
 
     pub fn push_clipboard(&self, txt: &str) {
+        if self.host_caps.load(Ordering::Relaxed) & HOST_CAP_CLIP != 0 && push_clipboard(&self.tx, now_unix_sec() as u16, txt) {
+            return;
+        }
         let mut end = txt.len().min(1400);
         while end > 0 && !txt.is_char_boundary(end) {
             end -= 1;
@@ -244,9 +277,12 @@ fn worker(
     password: String,
     sig_cfg: SignalingConfig,
     device_name: String,
-    initial_config: (i8, u16, u8, u16),
+    initial_config: Quality,
     stop: &Arc<AtomicBool>,
     sender: &Arc<Mutex<Option<ActiveSender>>>,
+    tx: &Arc<ReliableTx>,
+    host_caps: &AtomicU32,
+    same_network: &AtomicBool,
     en: bool,
 ) {
     let tr = |vi: &'static str, e: &'static str| if en { e } else { vi };
@@ -278,36 +314,25 @@ fn worker(
         timestamp_sec: now_unix_sec(),
     };
 
-    // Two LAN attempts: the first broadcast is sometimes eaten while Wi-Fi power-save wakes up.
-    let mut answer_opt = send_lan_offer(&target_id9, &password, &lan_offer);
-    if answer_opt.is_none() && !stop.load(Ordering::Relaxed) {
-        answer_opt = send_lan_offer(&target_id9, &password, &lan_offer);
-    }
+    let mut reply = send_lan_offer(&target_id9, &password, &lan_offer);
     let mut my_symmetric_nat = false;
 
-    if answer_opt.is_none() && !stop.load(Ordering::Relaxed) {
+    if matches!(reply, OfferReply::Nothing) && !stop.load(Ordering::Relaxed) {
         cb.status(STATE_CONNECTING, tr("Đang mở đường qua Internet...", "Opening a path over the Internet..."));
-        if let Some(IpAddr::V4(lan_v4)) = lan_addrs.first().map(|a| a.ip()) {
-            if let Some(upnp) = try_upnp_map_udp(local_port, lan_v4) {
-                if upnp.is_public {
-                    let s = format!("{}:{}", upnp.external_ip, upnp.external_port);
-                    if !my_endpoints.contains(&s) {
-                        my_endpoints.insert(0, s);
-                    }
-                }
+        let lan_ip = lan_addrs.first().and_then(|a| if let IpAddr::V4(v4) = a.ip() { Some(v4) } else { None });
+        let (upnp, nat) = look_outside(&udp_sock, lan_ip);
+        let mut add = |ep: String| {
+            if !my_endpoints.contains(&ep) {
+                my_endpoints.insert(0, ep);
             }
+        };
+        if let Some(u) = upnp.filter(|u| u.is_public) {
+            add(format!("{}:{}", u.external_ip, u.external_port));
         }
-        if let Ok(probe) = probe_public_nat(&udp_sock) {
+        if let Some(probe) = nat {
             my_symmetric_nat = probe.is_symmetric_nat;
-            let pub_ep = probe.public_endpoint;
-            let s = pub_ep.to_string();
-            let direct_s = format!("{}:{}", pub_ep.ip(), local_port);
-            if !my_endpoints.contains(&direct_s) {
-                my_endpoints.insert(0, direct_s);
-            }
-            if !my_endpoints.contains(&s) {
-                my_endpoints.insert(0, s);
-            }
+            add(format!("{}:{}", probe.public_endpoint.ip(), local_port));
+            add(probe.public_endpoint.to_string());
         }
 
         cb.status(STATE_CONNECTING, tr("Đang gửi yêu cầu kết nối (mã hoá)...", "Sending encrypted connection request..."));
@@ -320,7 +345,8 @@ fn worker(
             timestamp_sec: now_unix_sec(),
         };
         let since = now_unix_sec().saturating_sub(2);
-        if let Err(e) = publish_wan_offer(&sig_cfg, &target_id9, &password, &wan_offer) {
+        let sent = publish_wan_offer(&sig_cfg, &target_id9, &password, &wan_offer);
+        if let Err(e) = &sent {
             let es = e.to_string();
             let low = es.to_ascii_lowercase();
             let msg = if low.contains("dns") || low.contains("resolve") || low.contains("unreachable") || low.contains("lookup") {
@@ -336,30 +362,34 @@ fn worker(
             return;
         }
         cb.status(STATE_CONNECTING, tr("Đang chờ máy tính xác nhận ID & mật khẩu...", "Waiting for the PC to verify ID & password..."));
-        answer_opt = wait_for_wan_answer(&sig_cfg, &target_id9, &password, &session_id, since, stop, Duration::from_secs(15));
+        let blob = sent.unwrap_or_default();
+        reply = wait_for_wan_answer(&sig_cfg, &target_id9, &password, &session_id, &blob, since, stop, Duration::from_secs(15));
     }
 
     if stop.load(Ordering::Relaxed) {
         return;
     }
 
-    let answer = match answer_opt {
-        Some(a) if a.accepted => a,
-        Some(a) => {
-            cb.status(
-                STATE_ERROR,
-                a.reason.as_deref().unwrap_or(tr("Máy tính từ chối kết nối.", "The PC rejected the connection.")),
-            );
-            return;
-        }
-        None => {
-            cb.status(
-                STATE_ERROR,
-                tr(
-                    "Không tìm thấy máy hoặc sai mật khẩu. Kiểm tra máy tính đã mở QR Share, tab Điều khiển.",
-                    "PC not found or wrong password. Check that QR Share is open on the PC (Remote tab).",
+    let answer = match reply {
+        OfferReply::Answer(a) if a.accepted => a,
+        other => {
+            let state = if matches!(other, OfferReply::Nothing) { STATE_ERROR } else { STATE_REFUSED };
+            let msg = match other {
+                OfferReply::WrongPassword => tr(
+                    "Sai mật khẩu. Xem lại mật khẩu đang hiện trên máy tính.",
+                    "Wrong password. Check the password shown on the PC.",
                 ),
-            );
+                OfferReply::LockedOut => tr(
+                    "Nhập sai mật khẩu nhiều lần. Chờ 1 phút rồi thử lại.",
+                    "Too many wrong passwords. Wait a minute, then try again.",
+                ),
+                OfferReply::Answer(_) => tr("Máy tính từ chối kết nối.", "The PC rejected the connection."),
+                OfferReply::Nothing => tr(
+                    "Không tìm thấy máy có ID này. Trên máy tính, mở QR Share, vào tab Điều khiển và bật công tắc.",
+                    "No PC with this ID was found. On the PC, open QR Share, go to Remote and turn the switch on.",
+                ),
+            };
+            cb.status(state, msg);
             return;
         }
     };
@@ -394,8 +424,14 @@ fn worker(
         Duration::from_secs(16),
     ) {
         Ok(v) => v,
-        Err(e) => {
-            cb.status(STATE_ERROR, &e.to_string());
+        Err(_) => {
+            cb.status(
+                STATE_ERROR,
+                tr(
+                    "Hai máy thấy nhau nhưng mạng chặn kết nối thẳng. Đổi điện thoại hoặc máy tính sang Wi-Fi khác rồi thử lại.",
+                    "The devices see each other but the network blocks a direct connection. Move one of them to another network and retry.",
+                ),
+            );
             return;
         }
     };
@@ -404,17 +440,25 @@ fn worker(
         *sender.lock().unwrap() = Some(ActiveSender { sock: send_sock, peer: peer.clone(), cipher: Arc::clone(&cipher) });
     }
 
-    let (mon, mw, fps, kbps) = initial_config;
-    if let Ok(wire) = cipher.encrypt_packet(&build_set_config(mon, mw, fps, kbps)) {
-        let _ = peer.send(&udp_sock, &wire);
-        let _ = peer.send(&udp_sock, &wire);
+    let lan = peer.link_type == LinkType::DirectLan;
+    same_network.store(lan, Ordering::Relaxed);
+    let quality = quality_packet(initial_config, lan);
+    for _ in 0..3 {
+        if let Ok(wire) = cipher.encrypt_packet(&quality) {
+            let _ = peer.send(&udp_sock, &wire);
+        }
     }
 
     let link_str = if en { peer.link_type.label_en() } else { peer.link_type.label() };
-    let is_local = matches!(peer.peer_addr.ip(), IpAddr::V4(v4) if v4.is_private() || v4.is_loopback());
+    let is_local = matches!(peer.addr().ip(), IpAddr::V4(v4) if v4.is_private() || v4.is_loopback());
     cb.connected(&answer.host_name, link_str, is_local);
 
-    let _ = udp_sock.set_read_timeout(Some(Duration::from_millis(80)));
+    let send = |plain: &[u8]| {
+        if let Ok(wire) = cipher.encrypt_packet(plain) {
+            let _ = peer.send(&udp_sock, &wire);
+        }
+    };
+    let mut last_hello = Instant::now() - Duration::from_secs(5);
     let mut buf = [0u8; 4096];
     let mut reassembler = VideoReassembler::new();
 
@@ -425,6 +469,7 @@ fn worker(
     let mut frames_in_sec = 0u32;
     let mut bytes_in_sec = 0usize;
     let mut last_ping_ms = 0u32;
+    let mut last_info = String::new();
 
     while !stop.load(Ordering::Relaxed) {
         if last_ping_sent.elapsed() >= Duration::from_secs(1) {
@@ -436,7 +481,7 @@ fn worker(
         }
 
         if last_recv_at.elapsed() > Duration::from_secs(12) {
-            cb.status(STATE_DISCONNECTED, tr("Mất kết nối với máy tính (quá thời gian chờ).", "Lost connection to the PC (timeout)."));
+            cb.status(STATE_LOST, tr("Mất kết nối với máy tính (quá thời gian chờ).", "Lost connection to the PC (timeout)."));
             return;
         }
 
@@ -450,17 +495,23 @@ fn worker(
             stats_start = Instant::now();
         }
 
-        let (n, src) = match udp_sock.recv_from(&mut buf) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-        if src != peer.peer_addr {
-            continue;
+        if last_hello.elapsed() >= Duration::from_millis(if host_caps.load(Ordering::Relaxed) == 0 { 200 } else { 2000 }) {
+            last_hello = Instant::now();
+            send(&[OP_VIEWER_CAPS, VIEWER_CAP_RELIABLE]);
         }
-        let (_, plain) = match cipher.decrypt_packet(&buf[..n]) {
+        for nack in reassembler.take_nacks() {
+            send(&nack);
+        }
+        if reassembler.poll_stuck() {
+            send(&build_request_keyframe(reassembler.last_frame_id()));
+        }
+
+        let Some((n, src)) = recv_wait(&udp_sock, &mut buf, Duration::from_millis(8)) else { continue };
+        let (wire_seq, plain) = match cipher.decrypt_packet(&buf[..n]) {
             Some(v) => v,
             None => continue,
         };
+        peer.heard_from(src, wire_seq, Duration::from_millis(250));
         if plain.is_empty() {
             continue;
         }
@@ -470,21 +521,30 @@ fn worker(
         match plain[0] {
             OP_VIDEO_FRAG => {
                 if let Some((hdr, chunk)) = VideoFragmentHeader::parse(&plain) {
-                    let (completed_opt, ask_kf) = reassembler.push_fragment(hdr, chunk);
+                    let (mut ready, ask_kf) = reassembler.push_fragment(hdr, chunk);
                     if ask_kf {
                         if let Ok(wire) = cipher.encrypt_packet(&build_request_keyframe(reassembler.last_frame_id())) {
                             let _ = peer.send(&udp_sock, &wire);
                         }
                     }
-                    if let Some(frame) = completed_opt {
+                    while let Some(frame) = ready {
                         cb.frame(&frame.data, frame.width as i32, frame.height as i32, frame.is_keyframe);
                         frames_in_sec += 1;
+                        ready = reassembler.pop_ready();
                     }
                 }
             }
             OP_SERVER_INFO if plain.len() > 1 => {
                 if let Ok(json) = std::str::from_utf8(&plain[1..]) {
-                    cb.text("onServerInfo", json);
+                    let caps = serde_json::from_str::<ServerInfoMsg>(json).map(|i| i.caps).unwrap_or(0);
+                    host_caps.store(caps, Ordering::Relaxed);
+                    tx.set_acked(caps & HOST_CAP_ACK != 0);
+                    reassembler.set_retransmit(caps & HOST_CAP_NACK != 0);
+                    // The PC repeats this every 2 seconds; Java only needs to hear about changes.
+                    if json != last_info {
+                        last_info = json.to_string();
+                        cb.text("onServerInfo", json);
+                    }
                 }
             }
             OP_PONG if plain.len() >= 9 => {
@@ -492,11 +552,18 @@ fn worker(
                 let now_us = clock_start.elapsed().as_micros() as u64;
                 if now_us >= sent_us {
                     last_ping_ms = (((now_us - sent_us) as f64) / 1000.0).round().max(1.0) as u32;
+                    tx.set_rtt(last_ping_ms);
+                    reassembler.set_rtt_ms(last_ping_ms);
                 }
             }
             OP_CLIPBOARD_HOST if plain.len() > 1 => {
                 if let Ok(txt) = std::str::from_utf8(&plain[1..]) {
                     cb.text("onClipboard", txt);
+                }
+            }
+            OP_ACK => {
+                if let Some((next, seq)) = parse_ack(&plain) {
+                    tx.on_ack(next, seq);
                 }
             }
             OP_DISCONNECT => {

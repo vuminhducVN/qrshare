@@ -1,16 +1,18 @@
 use anyhow::{anyhow, Result};
+use std::collections::VecDeque;
 use std::sync::Once;
+use std::time::{Duration, Instant};
 use windows::core::{Interface, GUID, VARIANT};
 use windows::Win32::Media::MediaFoundation::{
-    ICodecAPI, IMFActivate, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform,
+    ICodecAPI, IMFActivate, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFShutdown, IMFTransform,
     MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFStartup,
     MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
     METransformHaveOutput, METransformNeedInput, MFT_CATEGORY_VIDEO_ENCODER,
     MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
-    MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+    MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_END_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
     MFT_REGISTER_TYPE_INFO, MFSTARTUP_NOSOCKET, MF_E_TRANSFORM_NEED_MORE_INPUT,
-    MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NONE, MF_LOW_LATENCY, MF_MT_AVG_BITRATE,
+    MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT, MF_E_NO_EVENTS_AVAILABLE, MF_LOW_LATENCY, MF_MT_AVG_BITRATE,
     MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
     MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_SUBTYPE,
     MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
@@ -73,9 +75,51 @@ pub struct H264Encoder {
     pub name: String,
     frame_index: u64,
     cached_sps_pps: Vec<u8>,
+    /// Event credits of an async encoder that were announced but not used yet.
+    need_input: u32,
+    have_output: u32,
+    /// Pictures handed in whose result was not collected yet.
+    in_flight: u32,
+    activate: Option<IMFActivate>,
+    /// Pictures that were finished only after `encode_nv12` had stopped waiting.
+    late: VecDeque<EncodedFrame>,
+    /// How long to wait for the picture just handed in.
+    pub patience: Duration,
 }
 
 unsafe impl Send for H264Encoder {}
+
+impl Drop for H264Encoder {
+    /// GeForce cards only allow a handful of encoders at a time. Without the explicit shutdown each
+    /// reconnect or quality change used one up, until the PC fell back to a slower encoder.
+    fn drop(&mut self) {
+        // The GPU may still be working on a picture; pulling the encoder away under it crashes
+        // inside the driver.
+        let end = Instant::now() + Duration::from_millis(500);
+        while self.is_async && self.in_flight > 0 && Instant::now() < end {
+            if self.have_output > 0 {
+                self.have_output -= 1;
+                if unsafe { self.pull_one_output_sample() }.is_err() {
+                    break;
+                }
+            } else if !matches!(self.next_event(Duration::from_millis(100)), Ok(true)) {
+                break;
+            }
+        }
+        unsafe {
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+            self.event_gen = None;
+            self.codec_api = None;
+            if let Ok(s) = self.mft.cast::<IMFShutdown>() {
+                let _ = s.Shutdown();
+            }
+            if let Some(a) = self.activate.take() {
+                let _ = a.ShutdownObject();
+            }
+        }
+    }
+}
 
 impl H264Encoder {
     pub fn new(width: u32, height: u32, fps: u32, bitrate_bps: u32) -> Result<Self> {
@@ -89,6 +133,33 @@ impl H264Encoder {
         }
 
         Self::create_software(width, height, fps, bitrate_bps)
+    }
+
+    /// CPU encoder, for GPUs whose driver keeps failing.
+    pub fn new_software(width: u32, height: u32, fps: u32, bitrate_bps: u32) -> Result<Self> {
+        ensure_mf_initialized();
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        Self::create_software(width, height, fps, bitrate_bps)
+    }
+
+    /// Older pictures to be sent before the one `encode_nv12` just returned.
+    pub fn take_late(&mut self) -> Option<EncodedFrame> {
+        self.late.pop_front()
+    }
+
+    pub fn is_software(&self) -> bool {
+        self.activate.is_none()
+    }
+
+    pub fn set_bitrate(&self, bitrate_bps: u32) {
+        if let Some(ref api) = self.codec_api {
+            unsafe {
+                let _ = api.SetValue(&CODECAPI_AV_ENC_COMMON_MEAN_BITRATE, &VARIANT::from(bitrate_bps));
+                let _ = api.SetValue(&CODECAPI_AV_ENC_COMMON_MAX_BITRATE, &VARIANT::from(bitrate_bps.saturating_mul(18) / 10));
+            }
+        }
     }
 
     fn try_create_hardware(width: u32, height: u32, fps: u32, bitrate_bps: u32) -> Result<Self> {
@@ -117,25 +188,22 @@ impl H264Encoder {
                 return Err(anyhow!("No hardware H.264 MFT found"));
             }
 
-            let slice = std::slice::from_raw_parts(activates_ptr, count as usize);
-            let mut chosen: Option<Self> = None;
+            // Take ownership of every entry, otherwise the drivers never let go of their encoders.
+            let list: Vec<IMFActivate> = (0..count as usize).filter_map(|i| std::ptr::read(activates_ptr.add(i))).collect();
+            CoTaskMemFree(Some(activates_ptr as *const std::ffi::c_void));
 
-            for item in slice {
-                if let Some(act) = item {
-                    let friendly = read_friendly_name(act).unwrap_or_else(|| "GPU H.264 MFT".to_string());
-                    if let Ok(mft) = act.ActivateObject::<IMFTransform>() {
-                        if let Ok(enc) = Self::configure_mft(mft, friendly, width, height, fps, bitrate_bps) {
-                            chosen = Some(enc);
-                            break;
-                        }
+            let mut chosen: Option<Self> = None;
+            for act in list {
+                let friendly = read_friendly_name(&act).unwrap_or_else(|| "GPU H.264 MFT".to_string());
+                if let Ok(mft) = act.ActivateObject::<IMFTransform>() {
+                    if let Ok(mut enc) = Self::configure_mft(mft, friendly, width, height, fps, bitrate_bps) {
+                        enc.activate = Some(act);
+                        chosen = Some(enc);
+                        break;
                     }
+                    let _ = act.ShutdownObject();
                 }
             }
-
-            for item in slice {
-                let _ = item;
-            }
-            CoTaskMemFree(Some(activates_ptr as *const std::ffi::c_void));
 
             chosen.ok_or_else(|| anyhow!("Hardware H.264 MFT failed configuration"))
         }
@@ -182,7 +250,7 @@ impl H264Encoder {
                 let _ = api.SetValue(&CODECAPI_AV_ENC_COMMON_MAX_BITRATE, &VARIANT::from(bitrate_bps.saturating_mul(18) / 10));
                 let _ = api.SetValue(&CODECAPI_AV_ENC_COMMON_QUALITY, &VARIANT::from(88u32));
                 let _ = api.SetValue(&CODECAPI_AV_ENC_MPV_DEFAULT_B_PICTURE_COUNT, &VARIANT::from(0u32));
-                let _ = api.SetValue(&CODECAPI_AV_ENC_MPV_GOP_SIZE, &VARIANT::from(fps * 4));
+                let _ = api.SetValue(&CODECAPI_AV_ENC_MPV_GOP_SIZE, &VARIANT::from(fps * 600)); // keyframes are sent on request; at 4K each one is over 1 MB
                 let _ = api.SetValue(&CODECAPI_AV_ENC_COMMON_QUALITY_VS_SPEED, &VARIANT::from(45u32));
             }
 
@@ -234,6 +302,12 @@ impl H264Encoder {
                 name,
                 frame_index: 0,
                 cached_sps_pps: Vec::new(),
+                need_input: 0,
+                have_output: 0,
+                in_flight: 0,
+                activate: None,
+                late: VecDeque::new(),
+                patience: Duration::from_millis(60),
             })
         }
     }
@@ -268,30 +342,66 @@ impl H264Encoder {
         }
     }
 
-    fn encode_async(&mut self, sample: &IMFSample) -> Result<Option<EncodedFrame>> {
-        let gen = self.event_gen.as_ref().ok_or_else(|| anyhow!("Missing event gen"))?.clone();
-        let mut input_fed = false;
-
-        unsafe {
-            for _ in 0..16 {
-                let ev = gen.GetEvent(MF_EVENT_FLAG_NONE)?;
-                let ev_type = ev.GetType()?;
-
-                if ev_type == METransformNeedInput.0 as u32 {
-                    if !input_fed {
-                        self.mft.ProcessInput(0, sample, 0)?;
-                        input_fed = true;
-                    } else {
-                        return Ok(None);
+    /// Collects one pending event; false = nothing happened within `wait`.
+    fn next_event(&mut self, wait: Duration) -> Result<bool> {
+        let gen = self.event_gen.as_ref().ok_or_else(|| anyhow!("Missing event gen"))?;
+        let end = Instant::now() + wait;
+        loop {
+            match unsafe { gen.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
+                Ok(ev) => {
+                    let ty = unsafe { ev.GetType()? };
+                    if ty == METransformNeedInput.0 as u32 {
+                        self.need_input += 1;
+                    } else if ty == METransformHaveOutput.0 as u32 {
+                        self.have_output += 1;
                     }
-                } else if ev_type == METransformHaveOutput.0 as u32 {
-                    if let Some(out) = self.pull_one_output_sample()? {
-                        return Ok(Some(out));
-                    }
+                    return Ok(true);
                 }
+                Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
+                    if Instant::now() >= end {
+                        return Ok(false);
+                    }
+                    std::thread::sleep(Duration::from_micros(300));
+                }
+                Err(e) => return Err(anyhow!("Encoder event failed: {:?}", e)),
             }
         }
-        Ok(None)
+    }
+
+    fn encode_async(&mut self, sample: &IMFSample) -> Result<Option<EncodedFrame>> {
+        while self.need_input == 0 {
+            // The previous picture took longer than we waited for it (4K keyframes do). The encoder
+            // asks for more only after that one is collected; not doing so stops both sides for good.
+            if self.have_output > 0 {
+                self.have_output -= 1;
+                if let Some(out) = unsafe { self.pull_one_output_sample()? } {
+                    self.late.push_back(out);
+                }
+                continue;
+            }
+            // A blocking GetEvent here used to freeze the whole session on some drivers.
+            if !self.next_event(Duration::from_millis(700))? {
+                return Err(anyhow!("Encoder stalled"));
+            }
+        }
+        unsafe { self.mft.ProcessInput(0, sample, 0)? };
+        self.need_input -= 1;
+        self.in_flight += 1;
+
+        let end = Instant::now() + self.patience;
+        loop {
+            while self.have_output > 0 {
+                self.have_output -= 1;
+                if let Some(out) = unsafe { self.pull_one_output_sample()? } {
+                    return Ok(Some(out));
+                }
+            }
+            // Encoders with a pipeline ask for the next picture before handing this one out.
+            let wait = if self.need_input > 0 { self.patience.min(Duration::from_millis(12)) } else { end.saturating_duration_since(Instant::now()) };
+            if !self.next_event(wait)? {
+                return Ok(None);
+            }
+        }
     }
 
     unsafe fn renegotiate_output_type(&mut self) -> Result<()> {
@@ -361,6 +471,7 @@ impl H264Encoder {
                 None => return Ok(None),
             };
 
+            self.in_flight = self.in_flight.saturating_sub(1);
             let raw = copy_sample_to_vec(&sample)?;
             if raw.is_empty() {
                 return Ok(None);
@@ -444,12 +555,6 @@ impl H264Decoder {
             dec.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             dec.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
             Ok(dec)
-        }
-    }
-
-    pub fn flush(&mut self) {
-        unsafe {
-            let _ = self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
         }
     }
 

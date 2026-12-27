@@ -1,7 +1,8 @@
-use super::protocol::MonitorInfo;
+use super::protocol::*;
 use anyhow::{anyhow, Result};
 use rayon::prelude::*;
 use std::mem::{size_of, zeroed};
+use std::time::{Duration, Instant};
 use windows::core::Interface;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
@@ -20,7 +21,9 @@ use windows::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, HMONITOR, MONITORINFOEXW, SRCCOPY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO,
+    DrawIconEx, GetCursorInfo, GetIconInfo, LoadCursorW, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HCURSOR, ICONINFO,
+    IDC_APPSTARTING, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_HELP, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW,
+    IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -114,6 +117,49 @@ pub struct ScreenCapturer {
     last_cursor_y: i32,
     last_cursor_h: isize,
     last_cursor_rect: Option<(usize, usize, usize, usize)>,
+    paint_cursor: bool,
+    repaint: bool,
+    next_dxgi_try: Instant,
+    next_geometry_check: Instant,
+    geometry_changed: bool,
+    #[cfg(feature = "devtest")]
+    fake_at: usize,
+}
+
+/// Which standard pointer the host shows right now; `CURSOR_IN_VIDEO` for custom ones.
+pub fn cursor_shape() -> u8 {
+    thread_local! {
+        static KNOWN: Vec<(isize, u8)> = {
+            let load = |id| unsafe { LoadCursorW(None, id) }.unwrap_or(HCURSOR::default()).0 as isize;
+            vec![
+                (load(IDC_ARROW), CURSOR_ARROW), (load(IDC_IBEAM), CURSOR_TEXT), (load(IDC_HAND), CURSOR_HAND),
+                (load(IDC_WAIT), CURSOR_WAIT), (load(IDC_APPSTARTING), CURSOR_PROGRESS), (load(IDC_CROSS), CURSOR_CROSS),
+                (load(IDC_SIZENWSE), CURSOR_SIZE_NWSE), (load(IDC_SIZENESW), CURSOR_SIZE_NESW),
+                (load(IDC_SIZEWE), CURSOR_SIZE_WE), (load(IDC_SIZENS), CURSOR_SIZE_NS), (load(IDC_SIZEALL), CURSOR_SIZE_ALL),
+                (load(IDC_NO), CURSOR_NO), (load(IDC_HELP), CURSOR_HELP),
+            ]
+        };
+    }
+    let mut ci = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+    if unsafe { GetCursorInfo(&mut ci) }.is_err() || (ci.flags.0 & CURSOR_SHOWING.0) == 0 {
+        return CURSOR_ARROW; // hidden, or no mouse plugged in: the viewer still needs something to aim with
+    }
+    let h = ci.hCursor.0 as isize;
+    KNOWN.with(|k| k.iter().find(|(c, _)| *c == h).map(|(_, s)| *s)).unwrap_or(CURSOR_IN_VIDEO)
+}
+
+/// The lock screen and the UAC prompt live on a desktop normal programs cannot see or click.
+pub fn secure_desktop_active() -> bool {
+    use windows::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS};
+    unsafe {
+        match OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) {
+            Ok(d) => {
+                let _ = CloseDesktop(d);
+                false
+            }
+            Err(_) => true,
+        }
+    }
 }
 
 unsafe impl Send for ScreenCapturer {}
@@ -145,6 +191,13 @@ impl ScreenCapturer {
             last_cursor_y: i32::MIN,
             last_cursor_h: 0,
             last_cursor_rect: None,
+            paint_cursor: true,
+            repaint: false,
+            next_dxgi_try: Instant::now() + Duration::from_secs(1),
+            next_geometry_check: Instant::now() + Duration::from_secs(1),
+            geometry_changed: false,
+            #[cfg(feature = "devtest")]
+            fake_at: 0,
         };
         cap.ensure_dib(monitor.width as usize, monitor.height as usize)?;
         let _ = cap.try_init_dxgi();
@@ -171,18 +224,82 @@ impl ScreenCapturer {
         unsafe { std::slice::from_raw_parts(self.dib_bits, self.buf_w * self.buf_h * 4) }
     }
 
+    pub fn set_paint_cursor(&mut self, on: bool) {
+        if self.paint_cursor != on {
+            self.paint_cursor = on;
+            self.repaint = true;
+        }
+    }
+
+    /// True once after the resolution changed or the monitor went away.
+    pub fn take_geometry_changed(&mut self) -> bool {
+        std::mem::take(&mut self.geometry_changed)
+    }
+
+    /// Follows resolution / layout changes while a session is running.
+    fn follow_geometry(&mut self) -> Result<()> {
+        let mons = enumerate_monitors();
+        let now = mons.iter().copied().find(|m| m.index == self.monitor.index).unwrap_or(mons[0]);
+        let same = |a: &MonitorRect, b: &MonitorRect| (a.left, a.top, a.width, a.height) == (b.left, b.top, b.width, b.height);
+        if !same(&now, &self.monitor) && now.width > 0 && now.height > 0 {
+            self.monitor = now;
+            self.reset_dxgi();
+            self.ensure_dib(now.width as usize, now.height as usize)?;
+            self.clean_bg.clear();
+            self.last_cursor_rect = None;
+            self.geometry_changed = true;
+            self.next_dxgi_try = Instant::now();
+        }
+        Ok(())
+    }
+
+    /// Test runs show a picture (raw BGRA, `QRS_FAKE_SCREEN`) instead of the real screen.
+    #[cfg(feature = "devtest")]
+    fn capture_fake(&mut self) -> Option<CaptureStatus> {
+        static PICTURE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        let pic = PICTURE.get_or_init(|| std::env::var("QRS_FAKE_SCREEN").ok().and_then(|f| std::fs::read(f).ok()).unwrap_or_default());
+        let dib = unsafe { std::slice::from_raw_parts_mut(self.dib_bits, self.buf_w * self.buf_h * 4) };
+        if pic.len() != dib.len() {
+            return None;
+        }
+        // `QRS_FAKE_SCROLL`: everything moves 12 lines per frame, the worst case for the encoder.
+        static SCROLL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *SCROLL.get_or_init(|| std::env::var_os("QRS_FAKE_SCROLL").is_some()) {
+            self.fake_at = (self.fake_at + 12 * self.buf_w * 4) % pic.len();
+        }
+        let (a, b) = pic.split_at(self.fake_at);
+        dib[..b.len()].copy_from_slice(b);
+        dib[b.len()..].copy_from_slice(a);
+        Some(CaptureStatus::Updated)
+    }
+
     pub fn capture(&mut self, wait_ms: u32, force_capture: bool) -> Result<CaptureStatus> {
+        #[cfg(feature = "devtest")]
+        if let Some(s) = self.capture_fake() {
+            return Ok(s);
+        }
+        let force = force_capture || std::mem::take(&mut self.repaint);
+        if Instant::now() >= self.next_geometry_check {
+            self.next_geometry_check = Instant::now() + Duration::from_secs(1);
+            self.follow_geometry()?;
+        }
+        // Lost to a UAC prompt, a mode switch or a full-screen game: go back to the GPU path when possible.
+        if self.duplication.is_none() && Instant::now() >= self.next_dxgi_try {
+            self.next_dxgi_try = Instant::now() + Duration::from_secs(2);
+            let _ = self.try_init_dxgi();
+        }
         if self.duplication.is_some() {
-            match self.capture_dxgi(wait_ms, force_capture) {
+            match self.capture_dxgi(wait_ms, force) {
                 Ok(status) => return Ok(status),
                 Err(_) => {
                     self.reset_dxgi();
+                    self.next_dxgi_try = Instant::now() + Duration::from_millis(250);
+                    self.follow_geometry()?;
                 }
             }
         }
-
-        self.capture_gdi()?;
-        Ok(CaptureStatus::Updated)
+        let changed = self.capture_gdi()?;
+        Ok(if changed || force { CaptureStatus::Updated } else { CaptureStatus::Unchanged })
     }
 
     fn try_init_dxgi(&mut self) -> Result<()> {
@@ -206,6 +323,11 @@ impl ScreenCapturer {
                         || (r.bottom - r.top) != self.monitor.height
                     {
                         continue;
+                    }
+
+                    // Rotated screens are delivered unrotated; leave those to GDI.
+                    if desc.Rotation.0 > 1 {
+                        return Err(anyhow!("rotated output"));
                     }
 
                     let mut device: Option<ID3D11Device> = None;
@@ -239,6 +361,19 @@ impl ScreenCapturer {
         Err(anyhow!("No matching DXGI output"))
     }
 
+    /// The GPU reports no new picture: only the pointer may have moved.
+    fn nothing_new(&mut self, force: bool) -> Result<CaptureStatus> {
+        let changed = if !self.dxgi_has_frame {
+            self.capture_gdi()?
+        } else if force || self.cursor_changed() {
+            self.restore_clean_and_draw_cursor();
+            true
+        } else {
+            false
+        };
+        Ok(if changed || force { CaptureStatus::Updated } else { CaptureStatus::Unchanged })
+    }
+
     fn capture_dxgi(&mut self, wait_ms: u32, force_capture: bool) -> Result<CaptureStatus> {
         let dup = self
             .duplication
@@ -251,15 +386,7 @@ impl ScreenCapturer {
         let hr = unsafe { dup.AcquireNextFrame(wait_ms, &mut frame_info, &mut desktop_res) };
         if let Err(e) = hr {
             if e.code() == DXGI_ERROR_WAIT_TIMEOUT {
-                if !self.dxgi_has_frame {
-                    self.capture_gdi()?;
-                    return Ok(CaptureStatus::Updated);
-                }
-                if force_capture || self.cursor_changed() {
-                    self.restore_clean_and_draw_cursor();
-                    return Ok(CaptureStatus::Updated);
-                }
-                return Ok(CaptureStatus::Unchanged);
+                return self.nothing_new(force_capture);
             }
             if e.code() == DXGI_ERROR_ACCESS_LOST {
                 return Err(anyhow!("DXGI access lost"));
@@ -270,15 +397,7 @@ impl ScreenCapturer {
         let res_guard = FrameReleaseGuard(&dup);
         let result = (|| -> Result<CaptureStatus> {
             if frame_info.LastPresentTime == 0 && frame_info.AccumulatedFrames == 0 {
-                if !self.dxgi_has_frame {
-                    self.capture_gdi()?;
-                    return Ok(CaptureStatus::Updated);
-                }
-                if force_capture || self.cursor_changed() {
-                    self.restore_clean_and_draw_cursor();
-                    return Ok(CaptureStatus::Updated);
-                }
-                return Ok(CaptureStatus::Unchanged);
+                return self.nothing_new(force_capture);
             }
 
             let desktop_tex: ID3D11Texture2D = desktop_res
@@ -291,6 +410,9 @@ impl ScreenCapturer {
             if self.staging.is_none() {
                 let mut desc = D3D11_TEXTURE2D_DESC::default();
                 unsafe { desktop_tex.GetDesc(&mut desc) };
+                if (desc.Width as usize) < self.buf_w || (desc.Height as usize) < self.buf_h {
+                    return Err(anyhow!("resolution changed"));
+                }
                 desc.Usage = D3D11_USAGE_STAGING;
                 desc.BindFlags = 0;
                 desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
@@ -336,7 +458,8 @@ impl ScreenCapturer {
         result
     }
 
-    fn capture_gdi(&mut self) -> Result<()> {
+    /// Returns whether anything on screen changed since the last capture.
+    fn capture_gdi(&mut self) -> Result<bool> {
         unsafe {
             let screen_dc = GetDC(HWND(std::ptr::null_mut()));
             if screen_dc.is_invalid() {
@@ -355,15 +478,19 @@ impl ScreenCapturer {
             );
             ReleaseDC(HWND(std::ptr::null_mut()), screen_dc);
 
-            let total = self.buf_w * self.buf_h * 4;
-            if self.clean_bg.len() != total {
-                self.clean_bg.resize(total, 0);
+            let row = self.buf_w * 4;
+            let dib = std::slice::from_raw_parts(self.dib_bits, row * self.buf_h);
+            let same = self.clean_bg.len() == dib.len()
+                && self.clean_bg.par_chunks(row).zip(dib.par_chunks(row)).all(|(a, b)| a == b);
+            let changed = !same || self.cursor_changed();
+            if !same {
+                self.clean_bg.resize(dib.len(), 0);
+                self.clean_bg.par_chunks_mut(row).zip(dib.par_chunks(row)).for_each(|(a, b)| a.copy_from_slice(b));
             }
-            self.clean_bg
-                .copy_from_slice(std::slice::from_raw_parts(self.dib_bits, total));
+            self.last_cursor_rect = None;
             self.draw_cursor_onto_dib();
+            Ok(changed)
         }
-        Ok(())
     }
 
     fn restore_clean_and_draw_cursor(&mut self) {
@@ -371,7 +498,7 @@ impl ScreenCapturer {
         if self.clean_bg.len() != total {
             return;
         }
-        if let Some((rx, ry, rw, rh)) = self.last_cursor_rect {
+        if let Some((rx, ry, rw, rh)) = self.last_cursor_rect.take() {
             let row_bytes = self.buf_w * 4;
             let copy_bytes = rw * 4;
             unsafe {
@@ -393,6 +520,9 @@ impl ScreenCapturer {
     }
 
     fn cursor_changed(&self) -> bool {
+        if !self.paint_cursor {
+            return false;
+        }
         unsafe {
             let mut ci = CURSORINFO {
                 cbSize: size_of::<CURSORINFO>() as u32,
@@ -408,6 +538,9 @@ impl ScreenCapturer {
     }
 
     fn draw_cursor_onto_dib(&mut self) {
+        if !self.paint_cursor {
+            return;
+        }
         unsafe {
             let mut ci = CURSORINFO {
                 cbSize: size_of::<CURSORINFO>() as u32,

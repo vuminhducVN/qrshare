@@ -1,6 +1,8 @@
 package site.qrshare.remote;
 
 import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.os.Build;
 import android.os.Handler;
@@ -22,6 +24,8 @@ final class VideoDecoder {
         void requestKeyframe();
         /** Called on the decoder thread right before the codec is configured for a new size. */
         void onVideoSize(int w, int h);
+        /** This phone cannot keep up with pictures above 1080p, whatever its codec list claims. */
+        void onTooLarge();
     }
 
     private static final class Frame {
@@ -35,6 +39,33 @@ final class VideoDecoder {
             this.h = h;
             key = k;
         }
+    }
+
+    private static int maxWidth;
+
+    static synchronized void limitTo1080() {
+        maxWidth = 1920;
+    }
+
+    /** Widest 16:9 picture the hardware decoder handles at 30 fps: 3840, 2560 or 1920. */
+    static synchronized int maxWidth() {
+        if (maxWidth > 0) return maxWidth;
+        maxWidth = 1920;
+        try {
+            for (MediaCodecInfo i : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+                if (i.isEncoder() || (Build.VERSION.SDK_INT >= 29 && !i.isHardwareAccelerated())) continue;
+                for (String type : i.getSupportedTypes()) {
+                    if (!type.equalsIgnoreCase(MediaFormat.MIMETYPE_VIDEO_AVC)) continue;
+                    MediaCodecInfo.VideoCapabilities v = i.getCapabilitiesForType(type).getVideoCapabilities();
+                    for (int[] s : new int[][] {{3840, 2160}, {2560, 1440}}) {
+                        if (s[0] > maxWidth && v.areSizeAndRateSupported(s[0], s[1], 30)) maxWidth = s[0];
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // odd vendor codec list: 1080p always works
+        }
+        return maxWidth;
     }
 
     /** Frames rendered to the screen (diagnostics / self-test). */
@@ -51,6 +82,9 @@ final class VideoDecoder {
     private Surface surface;
     private int cw, ch;
     private boolean needKey = true;
+    private int failures;
+    private long feedingSince;
+    private boolean toldTooLarge;
     private long lastKeyReq;
     private long pts;
     private volatile boolean quit;
@@ -117,9 +151,14 @@ final class VideoDecoder {
             }
         }
         needKey = false;
+        // Pictures go in but none comes out: the screen stands still, pointer included.
+        long now = SystemClock.uptimeMillis();
+        if (feedingSince == 0) feedingSince = now;
+        if (now - feedingSince > 2500) tooLarge();
         pending.add(f);
         if (pending.size() > 4) {
             pending.clear();
+            if (++failures >= 6) tooLarge();
             needKey = true;
             askKey(false);
             return;
@@ -182,6 +221,8 @@ final class VideoDecoder {
                     try {
                         mc.releaseOutputBuffer(index, true);
                         rendered++;
+                        feedingSince = 0;
+                        if (rendered % 300 == 0) failures = 0;
                     } catch (Exception ignored) {
                     }
                 }
@@ -210,14 +251,25 @@ final class VideoDecoder {
             c.start();
             cw = f.w;
             ch = f.h;
+            feedingSince = 0;
             return true;
         } catch (Exception e) {
+            cw = f.w;
+            ch = f.h;
+            tooLarge();
             releaseCodec();
             return false;
         }
     }
 
+    private void tooLarge() {
+        if (cw <= 1920 && ch <= 1920 || toldTooLarge) return;
+        toldTooLarge = true;
+        host.onTooLarge();
+    }
+
     private void reset() {
+        if (++failures >= 2) tooLarge();
         releaseCodec();
         needKey = true;
         askKey(true);

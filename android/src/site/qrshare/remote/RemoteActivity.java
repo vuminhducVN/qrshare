@@ -12,6 +12,8 @@ import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -87,6 +89,16 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
     private long lastBack;
     private WifiManager.MulticastLock mlock;
 
+    // ---- staying connected: phones change between Wi-Fi and mobile data all the time
+    private static final int MAX_RETRIES = 6;
+    private boolean everConnected;
+    private int retries, silentSeconds;
+    private boolean networkChanged, online = true;
+    private Network network;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private TextView weakBar;
+    private final Runnable retryNow = this::connect;
+
     // sticky modifiers from the key bar: 0 off, 1 armed (next key), 2 locked
     private final int[] modVk = {KeyMap.VK_LCONTROL, KeyMap.VK_LMENU, KeyMap.VK_LSHIFT, KeyMap.VK_LWIN};
     private final int[] modState = new int[4];
@@ -132,6 +144,7 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
             }
         } catch (Exception ignored) {
         }
+        watchNetwork();
         connect();
         String report = getIntent().getStringExtra(EXTRA_REPORT);
         if (report != null && report.contains(":")) startReporter(report);
@@ -154,6 +167,11 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
     @Override
     protected void onDestroy() {
         destroyed = true;
+        ui.removeCallbacks(retryNow);
+        if (networkCallback != null) try {
+            ((ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).unregisterNetworkCallback(networkCallback);
+        } catch (Exception ignored) {
+        }
         long h = handle;
         handle = 0;
         if (h != 0) Native.release(h);
@@ -212,10 +230,15 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
         handle = 0;
         if (old != 0) Native.release(old);
         connected = false;
-        showOverlay(true, L.t("Đang kết nối tới ", "Connecting to ") + L.formatId(id9) + "...", false);
-        int[] p = L.PRESETS[Math.max(0, Math.min(L.PRESETS.length - 1, preset))];
+        ui.removeCallbacks(retryNow);
+        silentSeconds = 0;
+        networkChanged = false;
+        weakBar.setVisibility(View.GONE);
+        showOverlay(true, retries > 0 ? retryText() : L.t("Đang kết nối tới ", "Connecting to ") + L.formatId(id9) + "...", false);
+        preset = Math.max(0, Math.min(L.PRESETS.length - 1, preset));
+        int[] p = L.PRESETS[preset];
         String dev = (Build.MANUFACTURER + " " + Build.MODEL).trim();
-        handle = Native.connect(id9, pass, server, dev, p[0], p[1], p[2], L.EN, this);
+        handle = Native.connect(id9, pass, server, dev, L.width(preset), p[1], p[2], L.EN, this);
     }
 
     @Override
@@ -224,9 +247,12 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
         ui.post(() -> {
             if (destroyed) return;
             if (state == Native.STATE_CONNECTING) {
-                showOverlay(true, msg, false);
-            } else if (state == Native.STATE_ERROR || state == Native.STATE_DISCONNECTED) {
+                showOverlay(true, retries > 0 ? retryText() : msg, false);
+            } else if ((state == Native.STATE_LOST || state == Native.STATE_ERROR) && everConnected && retries < MAX_RETRIES) {
+                retry(retries == 0 ? 200 : 2500);
+            } else {
                 connected = false;
+                retries = 0;
                 setKeyboard(false);
                 showOverlay(true, msg, true);
             }
@@ -238,11 +264,13 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
         ui.post(() -> {
             if (destroyed) return;
             connected = true;
+            boolean again = everConnected;
+            everConnected = true;
             hostName = host == null ? "" : host;
             linkLabel = link == null ? "" : link;
             showOverlay(false, "", false);
             saveRecent();
-            Toast.makeText(this, L.t("Đã kết nối ", "Connected to ") + hostName + " • " + linkLabel, Toast.LENGTH_SHORT).show();
+            if (!again) Toast.makeText(this, L.t("Đã kết nối ", "Connected to ") + hostName + " • " + linkLabel, Toast.LENGTH_SHORT).show();
         });
     }
 
@@ -288,7 +316,75 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
     @Override
     public void onStats(final int fps, final int kbps, final int ping) {
         lastStats = fps + "fps " + kbps + "kbps " + ping + "ms";
+        ui.post(() -> checkLine(kbps));
         ui.post(() -> statsText.setText(fps + " fps · " + ping + " ms · " + String.format(java.util.Locale.US, "%.1f", kbps / 1000f) + " Mbps · " + linkLabel));
+    }
+
+    private String retryText() {
+        return L.t("Mạng bị ngắt, đang tự nối lại", "Connection lost, reconnecting") + " (" + retries + "/" + MAX_RETRIES + ")...";
+    }
+
+    private void retry(long delay) {
+        connected = false;
+        ui.removeCallbacks(retryNow);
+        if (!online) {
+            // Trying without a network only wastes attempts; onAvailable goes on from here.
+            retries = Math.max(retries, 1);
+            silentSeconds = 0;
+            weakBar.setVisibility(View.GONE);
+            showOverlay(true, L.t("Điện thoại đang mất mạng. Có mạng lại sẽ tự nối tiếp...", "This phone is offline. It will reconnect as soon as the network is back..."), false);
+            return;
+        }
+        retries++;
+        showOverlay(true, retryText(), false);
+        ui.postDelayed(retryNow, delay);
+    }
+
+    /** Every second. The PC sends something at least once per second, so silence means the line is gone. */
+    private void checkLine(int kbps) {
+        if (destroyed || !connected) return;
+        if (kbps > 0) {
+            silentSeconds = 0;
+            networkChanged = false;
+            retries = 0;
+            weakBar.setVisibility(View.GONE);
+            return;
+        }
+        silentSeconds++;
+        if (silentSeconds >= 2) weakBar.setVisibility(View.VISIBLE);
+        // After a change of network the old path never comes back; otherwise give it a little longer.
+        if (silentSeconds >= (networkChanged ? 2 : 6)) retry(0);
+    }
+
+    private void watchNetwork() {
+        ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        if (cm == null) return;
+        networkCallback = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onLost(Network n) {
+                ui.post(() -> online = false);
+            }
+
+            @Override
+            public void onAvailable(final Network n) {
+                ui.post(() -> {
+                    online = true;
+                    networkChanged = network != null && !network.equals(n);
+                    network = n;
+                    if (destroyed) return;
+                    // Already waiting for the next attempt: now is a good moment.
+                    if (!connected && everConnected && retries > 0) {
+                        ui.removeCallbacks(retryNow);
+                        ui.postDelayed(retryNow, 600);
+                    }
+                });
+            }
+        };
+        try {
+            cm.registerDefaultNetworkCallback(networkCallback);
+        } catch (Exception e) {
+            networkCallback = null;
+        }
     }
 
     // VideoDecoder.Host
@@ -296,6 +392,17 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
     public void requestKeyframe() {
         long h = handle;
         if (h != 0) Native.requestKeyframe(h);
+    }
+
+    @Override
+    public void onTooLarge() {
+        VideoDecoder.limitTo1080();
+        ui.post(() -> {
+            if (destroyed) return;
+            if (L.PRESETS[preset][0] > 1920) preset = 0; // automatic, now capped at 1080p
+            sendConfig();
+            Toast.makeText(this, L.t("Điện thoại giải mã 4K không kịp, đã chuyển về 1080p", "This phone cannot keep up with 4K, switched to 1080p"), Toast.LENGTH_LONG).show();
+        });
     }
 
     @Override
@@ -324,6 +431,7 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
                     String line = "connected=" + connected + " host='" + hostName + "' link='" + linkLabel + "' video="
                             + vp.videoW + "x" + vp.videoH + " rendered=" + VideoDecoder.rendered + " stats='" + lastStats
                             + "' status='" + lastStatus + "' monitors=" + monitorNames.size() + " ime=" + imeHeight;
+                    android.util.Log.i("QRSTEST", line);
                     byte[] b = line.getBytes("UTF-8");
                     ds.send(new java.net.DatagramPacket(b, b.length, addr, port));
                     Thread.sleep(1000);
@@ -545,6 +653,17 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
         videoBox.addView(input, new FrameLayout.LayoutParams(-1, -1));
         videoBox.addOnLayoutChangeListener((v, l, t, r, bt, ol, ot, or, ob) -> applyViewport());
 
+        // --- "the line is weak" note
+        weakBar = new TextView(this);
+        weakBar.setText(L.t("Mạng chập chờn, đang chờ máy tính...", "Unstable network, waiting for the PC..."));
+        weakBar.setTextColor(Color.WHITE);
+        weakBar.setTextSize(14);
+        weakBar.setBackground(pill(0xE0333336, 18));
+        weakBar.setPadding(dp(16), dp(8), dp(16), dp(8));
+        weakBar.setVisibility(View.GONE);
+        FrameLayout.LayoutParams wb = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        wb.bottomMargin = dp(28);
+
         // --- connecting / error overlay
         overlay = new LinearLayout(this);
         overlay.setOrientation(LinearLayout.VERTICAL);
@@ -563,7 +682,10 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER);
         retryBtn = flatButton(L.t("Thử lại", "Retry"), 0xFF0A84FF);
-        retryBtn.setOnClickListener(v -> connect());
+        retryBtn.setOnClickListener(v -> {
+            retries = 0;
+            connect();
+        });
         backBtn = flatButton(L.t("Huỷ", "Cancel"), 0xFF3A3A3C);
         backBtn.setOnClickListener(v -> finish());
         row.addView(backBtn);
@@ -571,6 +693,7 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
         rp.leftMargin = dp(12);
         row.addView(retryBtn, rp);
         overlay.addView(row);
+        root.addView(weakBar, wb);
         root.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
 
         // --- top handle + toolbar
@@ -761,8 +884,9 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
 
     private void qualityMenu(View anchor) {
         PopupMenu pm = new PopupMenu(this, anchor);
-        for (int i = 0; i < L.PRESETS.length; i++) {
-            pm.getMenu().add(Menu.NONE, i, i, (i == preset ? "✓ " : "   ") + L.presetLabel(i));
+        int at = 0;
+        for (int i : L.PRESET_ORDER) {
+            pm.getMenu().add(Menu.NONE, i, at++, (i == preset ? "✓ " : "   ") + L.presetLabel(i));
         }
         pm.setOnMenuItemClickListener(item -> {
             preset = item.getItemId();
@@ -791,7 +915,7 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
     private void sendConfig() {
         int[] p = L.PRESETS[preset];
         long h = handle;
-        if (h != 0) Native.config(h, activeMonitor, p[0], p[1], p[2]);
+        if (h != 0) Native.config(h, activeMonitor, L.width(preset), p[1], p[2]);
     }
 
     // --- extra keys bar
@@ -925,6 +1049,8 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
     // --- show/hide helpers
     private void showOverlay(boolean show, String msg, boolean error) {
         overlay.setVisibility(show ? View.VISIBLE : View.GONE);
+        // While reconnecting the last picture stays visible behind the message.
+        overlay.setBackgroundColor(everConnected && !error ? 0xA0101014 : 0xF0101014);
         statusText.setText(msg);
         spinner.setVisibility(error ? View.GONE : View.VISIBLE);
         retryBtn.setVisibility(error ? View.VISIBLE : View.GONE);

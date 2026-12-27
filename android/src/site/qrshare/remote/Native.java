@@ -10,6 +10,10 @@ public final class Native {
     public static final int STATE_CONNECTED = 1;
     public static final int STATE_DISCONNECTED = 2;
     public static final int STATE_ERROR = 3;
+    /** The line went dead, worth trying again. */
+    public static final int STATE_LOST = 4;
+    /** Wrong password or turned away: asking again would not help. */
+    public static final int STATE_REFUSED = 5;
 
     public static final int BTN_LEFT = 0, BTN_RIGHT = 1, BTN_MIDDLE = 2, BTN_X1 = 3, BTN_X2 = 4;
 

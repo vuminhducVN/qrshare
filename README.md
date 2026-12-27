@@ -1,4 +1,4 @@
-# QR Share 2.0
+# QR Share 2.1
 
 Move files between your phone and Windows PC with one QR code — and remotely control Windows PCs at 30–60 FPS over P2P UDP with hardware H.264 GPU encoding. Single standalone `.exe`, zero installation.
 
@@ -19,8 +19,9 @@ Move files between your phone and Windows PC with one QR code — and remotely c
 - **9-digit ID + Password** – instant connection on the same LAN (`< 3 ms`) or over the Internet with automatic UPnP, Dual-STUN, and Birthday-Attack NAT traversal.
 - **Hardware H.264 GPU 30–60 FPS** – DXGI 1.2 Desktop Duplication + Windows Media Foundation H.264 Hardware Encoder/Decoder (NVIDIA NVENC / Intel QuickSync / AMD AMF) with Contrast-Adaptive Text Sharpening (CAS) and presets from 720p (4G) up to 4K Native.
 - **End-to-End Encrypted (E2EE)** – fresh `X25519` key exchange per session + `ChaCha20-Poly1305` AEAD for all video frames, mouse, keyboard, and clipboard traffic.
-- **Full remote controls** – multi-monitor switching, 2-way clipboard sync, Smart Paste credentials, recent PCs list, system shortcuts (`Win`, `Alt+Tab`, `Task Manager`, `Lock Host`), `F11` 1:1 fullscreen, fixed password (unattended access), and optional custom signaling/UDP relay server (100% wire-compatible with VoltDesk 1.0 & `voltdesk-server`).
-- **Single `.exe`, zero dependencies** – ~5.9 MB pure native Rust executable (no WebView2 or external runtime required), Vietnamese and English UI.
+- **Holds up on bad networks** – lost video packets are sent again, input and clipboard are ordered and acknowledged, the bitrate adapts, and a dropped line reconnects by itself.
+- **Full remote controls** – multi-monitor switching, 2-way clipboard sync, Smart Paste credentials, recent PCs list, system shortcuts (`Win`, `Alt+Tab`, `Task Manager`, `Lock Host`), `F11` full screen with a floating toolbar that never moves the picture, raw keyboard capture (all symbols, input methods, `Win`/`Alt+Tab` in full screen), fixed password (unattended access), and optional custom signaling/UDP relay server (100% wire-compatible with VoltDesk 1.0 & `voltdesk-server`).
+- **Single `.exe`, zero dependencies** – ~6.3 MB pure native Rust executable (no WebView2 or external runtime required), Vietnamese and English UI.
 
 ## How it works
 
@@ -67,7 +68,7 @@ The exe is at `target/release/qrshare.exe`.
 
 ## License
 
-MIT
+MIT. Bundled fonts: Be Vietnam Pro (OFL) and Lucide icons (ISC), licences in `res/fonts/`.
 
 ---
 
@@ -88,7 +89,8 @@ Chuyển file giữa điện thoại và máy tính Windows bằng 1 mã QR — 
 - **ID 9 số + Mật khẩu:** tự tìm máy cùng LAN (`< 3 ms`) hoặc tự xuyên NAT qua Internet (UPnP + Dual-STUN + Birthday-Attack P2P UDP), không cần mở cổng thủ công.
 - **H.264 GPU 30–60 FPS & Sắc nét chữ (CAS):** lấy hình trực tiếp từ GPU (DXGI 1.2) + nén/giải mã phần cứng (NVIDIA NVENC / Intel QuickSync / AMD AMF), hỗ trợ các mức 720p (4G), 1080p 30/60 FPS, 2K và 4K Gốc.
 - **Mã hóa đầu-cuối (E2EE):** trao đổi khóa `X25519` mới mỗi phiên + mã hóa toàn bộ video, chuột, phím, clipboard bằng `ChaCha20-Poly1305`.
-- **Đầy đủ tiện ích:** Dán nhanh (Smart Paste) tự tách ID & Mật khẩu, lưu máy gần đây, chọn đa màn hình, đồng bộ Clipboard 2 chiều, phím tắt hệ thống (`Win`, `Alt+Tab`, `Task Manager`, `Khóa máy chính`), toàn màn hình `F11` tỉ lệ 1:1, mật khẩu cố định và tùy chọn nhập máy chủ Signaling/Relay riêng (tương thích 100% giao thức với VoltDesk 1.0 & `voltdesk-server`).
-- **Gọn nhẹ & không phụ thuộc:** 1 file `QRShare.exe` duy nhất (~5,9 MB) thuần native Rust (`egui`), **không cần WebView2 hay cài đặt thêm bất kỳ runtime nào**, giao diện tiếng Việt và tiếng Anh.
+- **Mạng yếu vẫn dùng được:** gói hình bị mất tự gửi lại, chuột, phím và clipboard luôn đủ và đúng thứ tự, tự giảm chất lượng khi mạng nghẽn, rớt mạng tự nối lại.
+- **Đầy đủ tiện ích:** Dán nhanh (Smart Paste) tự tách ID & Mật khẩu, lưu máy gần đây, chọn đa màn hình, đồng bộ Clipboard 2 chiều, phím tắt hệ thống (`Win`, `Alt+Tab`, `Task Manager`, `Khóa máy chính`), toàn màn hình `F11` với thanh công cụ nổi không làm nhảy hình, mật khẩu cố định và tùy chọn nhập máy chủ Signaling/Relay riêng (tương thích 100% giao thức với VoltDesk 1.0 & `voltdesk-server`).
+- **Gọn nhẹ & không phụ thuộc:** 1 file `QRShare.exe` duy nhất (~6,3 MB) thuần native Rust (`egui`), **không cần WebView2 hay cài đặt thêm bất kỳ runtime nào**, giao diện tiếng Việt và tiếng Anh.
 
 Mã nguồn mở theo giấy phép MIT: ai muốn dùng, sửa, chia sẻ đều được.

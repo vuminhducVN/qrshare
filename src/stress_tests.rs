@@ -91,6 +91,61 @@ fn stress_01_gpu_h264_multi_preset_sustained() {
     unsafe { timeEndPeriod(1); }
 }
 
+/// Consumer NVIDIA cards allow about 8 encoders at once; a leak shows after a few reconnects.
+#[test]
+fn stress_06_forty_encoders_in_a_row_stay_on_the_same_gpu() {
+    let nv12 = vec![128u8; 1280 * 720 * 3 / 2];
+    let mut names = Vec::new();
+    for _ in 0..40 {
+        let mut e = H264Encoder::new(1280, 720, 30, 3_000_000).unwrap();
+        assert!(e.encode_nv12(&nv12, true).is_ok());
+        names.push(e.name.clone());
+    }
+    names.dedup();
+    println!("[STRESS ENCODER] 40 in a row: {:?}", names);
+    assert_eq!(names.len(), 1);
+}
+
+/// 4K noise is the slowest thing to encode: no picture may get lost or block the encoder.
+#[test]
+fn stress_07_slow_4k_pictures_never_stall_the_encoder() {
+    let mut e = H264Encoder::new(3840, 2160, 30, 20_000_000).unwrap();
+    e.patience = Duration::from_millis(1); // every picture comes late, as on a busy GPU
+    let mut seed = 1u32;
+    let mut noise = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 24) as u8
+    };
+    let pics: Vec<Vec<u8>> = (0..3).map(|_| (0..3840 * 2160 * 3 / 2).map(|_| noise()).collect()).collect();
+    let (mut out, mut slowest, mut late) = (0, 0, 0);
+    for i in 0..90 {
+        let t = Instant::now();
+        let now = e.encode_nv12(&pics[i % 3], i % 10 == 0).unwrap_or_else(|err| panic!("picture {}: {}", i, err));
+        slowest = slowest.max(t.elapsed().as_millis());
+        while e.take_late().is_some() {
+            out += 1;
+            late += 1;
+        }
+        out += now.is_some() as i32;
+    }
+    println!("[STRESS 4K] {} of 90 pictures, {} came late, slowest {} ms, {}", out, late, slowest, e.name);
+    assert!(out >= 88 && late > 10);
+}
+
+/// Changing the quality throws the encoder away at any moment, also in the middle of a picture.
+#[test]
+fn stress_08_dropping_a_busy_encoder_does_not_crash() {
+    let nv12 = vec![90u8; 3840 * 2160 * 3 / 2];
+    for i in 0..25 {
+        let mut e = H264Encoder::new(3840, 2160, 30, 20_000_000).unwrap();
+        e.patience = Duration::from_millis(1);
+        for _ in 0..1 + i % 4 {
+            let _ = e.encode_nv12(&nv12, true).unwrap();
+        }
+    }
+    println!("[STRESS DROP] 25 busy encoders closed");
+}
+
 #[test]
 fn stress_02_video_reassembler_packet_loss_and_reorder() {
     let mut reasm = VideoReassembler::new();
@@ -111,6 +166,7 @@ fn stress_02_video_reassembler_packet_loss_and_reorder() {
         let frag_count = ((payload.len() + VIDEO_FRAG_CHUNK - 1) / VIDEO_FRAG_CHUNK) as u16;
         let flags = if is_kf { VIDEO_FLAG_KEYFRAME } else { 0 };
 
+        std::thread::sleep(Duration::from_millis(3)); // recovery is time based
         // Build shuffled fragment indices + 1 duplicate
         let mut order: Vec<u16> = (0..frag_count).collect();
         for i in (1..order.len()).rev() {
@@ -466,4 +522,50 @@ fn stress_05_live_e2e_p2p_rapid_preset_switching_and_cas_toggle() {
 
     assert!(frames >= 20, "Expected >=20 live frames across preset switches, got {}", frames);
     assert!(dims_seen.len() >= 2, "Expected resolution switch transitions, got {:?}", dims_seen);
+}
+
+/// How sharp does small text arrive? QRS_TEXT=<3840x2160 raw BGRA> QRS_OUT=<folder>
+/// cargo test --release text_sharpness -- --ignored --nocapture
+#[test]
+#[ignore]
+fn text_sharpness_per_quality() {
+    let src = std::fs::read(std::env::var("QRS_TEXT").unwrap()).unwrap();
+    let out = std::env::var("QRS_OUT").unwrap();
+    for (w, kbps) in [(1920usize, 7000u32), (2560, 10500), (2560, 14000), (3840, 14000), (3840, 20000)] {
+        let h = w * 9 / 16 & !1;
+        let mut nv = Vec::new();
+        let t = Instant::now();
+        for _ in 0..5 {
+            bgra_to_nv12(&src, 3840 * 4, 3840, 2160, w, h, &mut nv);
+        }
+        let conv = t.elapsed().as_secs_f64() * 200.0;
+        let mut enc = H264Encoder::new(w as u32, h as u32, 30, kbps * 1000).unwrap();
+        let mut dec = H264Decoder::new(w as u32, h as u32).unwrap();
+        let mut line = String::new();
+        let mut enc_ms = 0.0;
+        for i in 0..24 {
+            let t = Instant::now();
+            let e = enc.encode_nv12(&nv, i == 0).unwrap().unwrap();
+            enc_ms += t.elapsed().as_secs_f64() * 1000.0;
+            let Some(d) = dec.decode(&e.data, w, h).unwrap() else { continue };
+            let mut se = 0f64;
+            for y in 0..h * 7 / 10 {
+                for x in 0..w {
+                    let a = nv[y * w + x] as f64 - d.data[y * d.stride + x] as f64;
+                    se += a * a;
+                }
+            }
+            let psnr = 10.0 * (255.0f64 * 255.0 / (se / (w * (h * 7 / 10)) as f64).max(1e-9)).log10();
+            if [0, 1, 2, 4, 8, 16, 23].contains(&i) {
+                line += &format!(" #{}:{:.1}dB/{}KB", i, psnr, e.data.len() / 1024);
+            }
+            if i == 1 || i == 23 {
+                let img = nv12_to_color_image(&d.data, d.stride, d.uv_offset_rows, w, h, false);
+                let mut ppm = format!("P6 {} {} 255\n", w, h).into_bytes();
+                ppm.extend(img.pixels.iter().flat_map(|p| [p.r(), p.g(), p.b()]));
+                std::fs::write(format!("{}/q_{}_{}_{}.ppm", out, w, kbps, i), ppm).unwrap();
+            }
+        }
+        println!("[TEXT] {}x{} {} kbps | convert {:.1} ms, encode {:.1} ms |{}", w, h, kbps, conv, enc_ms / 24.0, line);
+    }
 }

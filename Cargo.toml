@@ -1,6 +1,6 @@
 [package]
 name = "qrshare"
-version = "2.0.0"
+version = "2.1.3"
 edition = "2021"
 
 [dependencies]
@@ -11,7 +11,7 @@ rfd = "0.17"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1"
 getrandom = "0.3"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
 
 # Native UI + Remote Desktop (VoltDesk engine: H.264 GPU + P2P UDP + E2EE)
 anyhow = "1.0"
@@ -22,6 +22,7 @@ native-tls = "0.2"
 rand = "0.8"
 rayon = "1.10"
 sha2 = "0.10"
+raw-window-handle = "0.6"
 ureq = { version = "2.10", default-features = false, features = ["native-tls", "json"] }
 x25519-dalek = { version = "2.0", features = ["static_secrets"] }
 
@@ -29,10 +30,12 @@ x25519-dalek = { version = "2.0", features = ["static_secrets"] }
 version = "0.58"
 features = [
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Media",
     "Win32_Media_MediaFoundation",
@@ -42,10 +45,13 @@ features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Shutdown",
+    "Win32_System_StationsAndDesktops",
     "Win32_System_Threading",
     "Win32_System_Variant",
+    "Win32_UI_Controls",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ]
 

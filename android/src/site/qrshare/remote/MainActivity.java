@@ -274,7 +274,7 @@ public class MainActivity extends Activity {
 
     private void refreshPresets() {
         presetRow.removeAllViews();
-        for (int i = 0; i < L.PRESETS.length; i++) {
+        for (final int i : L.PRESET_ORDER) {
             final int idx = i;
             TextView c = text(L.presetShort(i), 14, i == preset ? Color.WHITE : TEXT, i == preset);
             c.setBackground(round(i == preset ? BLUE : Color.WHITE, 18));

@@ -25,6 +25,50 @@ pub const OP_SPECIAL_ACTION: u8 = 0x18;
 pub const OP_KEEPALIVE: u8 = 0x19;
 /// Unicode text typed on the viewer (e.g. Android soft keyboard, Vietnamese): [op, seq u32 LE, utf8...]
 pub const OP_TEXT_INPUT: u8 = 0x1A;
+/// Viewer -> host: resend lost video fragments. [op, frame u32, count u16, idx u16...]; count 0 = whole frame.
+pub const OP_NACK: u8 = 0x1B;
+/// Both ways, ordered + acked: one piece of a clipboard text (see `reliable.rs`).
+pub const OP_CLIP_CHUNK: u8 = 0x1C;
+/// Both ways: [op, next_expected u32, seq u32].
+pub const OP_ACK: u8 = 0x1D;
+/// Viewer -> host: [op, VIEWER_CAP_* flags].
+pub const OP_VIEWER_CAPS: u8 = 0x1E;
+/// Host -> viewer: [op, CURSOR_*]. Only sent to viewers with VIEWER_CAP_CURSOR.
+pub const OP_CURSOR: u8 = 0x1F;
+
+/// Host features, announced in `ServerInfoMsg::caps`. 0 = version 2.0.
+pub const HOST_CAP_ACK: u32 = 1;
+pub const HOST_CAP_NACK: u32 = 2;
+pub const HOST_CAP_CLIP: u32 = 4;
+pub const HOST_CAP_CURSOR: u32 = 8;
+pub const HOST_CAPS: u32 = HOST_CAP_ACK | HOST_CAP_NACK | HOST_CAP_CLIP | HOST_CAP_CURSOR;
+
+/// Understands OP_ACK / OP_CLIP_CHUNK and repeats unacked input.
+pub const VIEWER_CAP_RELIABLE: u8 = 1;
+/// Shows the pointer itself, so the host must not paint it into the video.
+pub const VIEWER_CAP_CURSOR: u8 = 2;
+/// Wants the host clipboard pushed whenever it changes.
+pub const VIEWER_CAP_CLIP: u8 = 4;
+
+pub const CURSOR_ARROW: u8 = 0;
+pub const CURSOR_TEXT: u8 = 1;
+pub const CURSOR_HAND: u8 = 2;
+pub const CURSOR_WAIT: u8 = 3;
+pub const CURSOR_PROGRESS: u8 = 4;
+pub const CURSOR_CROSS: u8 = 5;
+pub const CURSOR_SIZE_NWSE: u8 = 6;
+pub const CURSOR_SIZE_NESW: u8 = 7;
+pub const CURSOR_SIZE_WE: u8 = 8;
+pub const CURSOR_SIZE_NS: u8 = 9;
+pub const CURSOR_SIZE_ALL: u8 = 10;
+pub const CURSOR_NO: u8 = 11;
+pub const CURSOR_HELP: u8 = 12;
+/// The pointer is painted in the video (custom shape, or the host user is moving the mouse).
+pub const CURSOR_IN_VIDEO: u8 = 255;
+
+/// Highest wire sequence number of the mouse moves applied so far.
+#[derive(Default)]
+pub struct MouseGuard(pub u64);
 
 // Special actions
 pub const ACTION_TASK_MANAGER: u8 = 1;
@@ -62,6 +106,11 @@ pub struct ServerInfoMsg {
     pub encoder_name: String,
     pub active_monitor: i32,
     pub monitors: Vec<MonitorInfo>,
+    #[serde(default)]
+    pub caps: u32,
+    /// The host shows its lock screen or a UAC prompt, which can only be clicked on the spot.
+    #[serde(default)]
+    pub blocked: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -178,6 +227,38 @@ pub fn build_request_keyframe(last_ok_frame: u32) -> Vec<u8> {
     b.push(OP_REQUEST_KEYFRAME);
     b.extend_from_slice(&last_ok_frame.to_le_bytes());
     b
+}
+
+/// Automatic quality: on the same network send the full picture, small text needs every pixel;
+/// over the Internet stay at 1080p. `screen_width` = what the viewer can make use of.
+pub fn auto_quality(same_network: bool, screen_width: u16) -> (u16, u8, u16) {
+    match screen_width {
+        w if same_network && w > 2560 => (3840, 30, 20000),
+        w if same_network && w > 1920 => (2560, 30, 14000),
+        _ => (1920, 30, 7000),
+    }
+}
+
+/// `missing` empty = the whole frame.
+pub fn build_nack(frame_id: u32, missing: &[u16]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(7 + missing.len() * 2);
+    b.push(OP_NACK);
+    b.extend_from_slice(&frame_id.to_le_bytes());
+    b.extend_from_slice(&(missing.len() as u16).to_le_bytes());
+    for m in missing {
+        b.extend_from_slice(&m.to_le_bytes());
+    }
+    b
+}
+
+pub fn parse_nack(p: &[u8]) -> Option<(u32, Vec<u16>)> {
+    if p.len() < 7 || p[0] != OP_NACK {
+        return None;
+    }
+    let frame = u32::from_le_bytes([p[1], p[2], p[3], p[4]]);
+    let n = u16::from_le_bytes([p[5], p[6]]) as usize;
+    let list = p[7..].chunks_exact(2).take(n).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    Some((frame, list))
 }
 
 pub fn build_special_action(seq: u32, action: u8) -> Vec<u8> {

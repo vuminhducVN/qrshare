@@ -1,0 +1,43 @@
+//! Lucide icons (ISC licence), subset in res/fonts/lucide.ttf.
+#![allow(dead_code)]
+
+pub const COPY: &str = "\u{e09e}";
+pub const CHECK: &str = "\u{e06c}";
+pub const CLIPBOARD_PASTE: &str = "\u{e3e8}";
+pub const EYE: &str = "\u{e0ba}";
+pub const EYE_OFF: &str = "\u{e0bb}";
+pub const REFRESH_CW: &str = "\u{e145}";
+pub const SETTINGS: &str = "\u{e154}";
+pub const SCROLL_TEXT: &str = "\u{e45f}";
+pub const MONITOR: &str = "\u{e11d}";
+pub const X: &str = "\u{e1b2}";
+pub const MINUS: &str = "\u{e11c}";
+pub const SQUARE: &str = "\u{e167}";
+pub const SUN: &str = "\u{e178}";
+pub const MOON: &str = "\u{e11e}";
+pub const FOLDER_PLUS: &str = "\u{e0d9}";
+pub const FOLDER_OPEN: &str = "\u{e247}";
+pub const FILE_PLUS: &str = "\u{e0c9}";
+pub const TRASH_2: &str = "\u{e18e}";
+pub const LINK: &str = "\u{e102}";
+pub const UPLOAD: &str = "\u{e19e}";
+pub const DOWNLOAD: &str = "\u{e0b2}";
+pub const SMARTPHONE: &str = "\u{e163}";
+pub const WIFI: &str = "\u{e1ae}";
+pub const GLOBE: &str = "\u{e0e8}";
+pub const MAXIMIZE: &str = "\u{e112}";
+pub const MINIMIZE: &str = "\u{e11a}";
+pub const CHEVRON_DOWN: &str = "\u{e06d}";
+pub const CHEVRON_UP: &str = "\u{e070}";
+pub const POWER: &str = "\u{e140}";
+pub const MOUSE_POINTER_CLICK: &str = "\u{e120}";
+pub const LOCK: &str = "\u{e10b}";
+pub const KEYBOARD: &str = "\u{e284}";
+pub const IMAGE: &str = "\u{e0f6}";
+pub const TRIANGLE_ALERT: &str = "\u{e193}";
+pub const SHIELD: &str = "\u{e158}";
+pub const UNPLUG: &str = "\u{e45d}";
+pub const SEND: &str = "\u{e152}";
+pub const HISTORY: &str = "\u{e1f5}";
+pub const EXTERNAL_LINK: &str = "\u{e0b9}";
+pub const QR_CODE: &str = "\u{e1df}";

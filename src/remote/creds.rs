@@ -9,8 +9,9 @@ pub fn parse_smart_credentials(raw: &str) -> (Option<String>, Option<String>) {
         return (None, None);
     }
 
-    let lower = trimmed.to_ascii_lowercase();
-    let explicit_pass = ["pass:", "password:", "mk:", "mật khẩu:"]
+    // Same byte offsets as the original: only simple letters change case.
+    let lower: String = trimmed.chars().map(|c| c.to_lowercase().next().filter(|l| l.len_utf8() == c.len_utf8()).unwrap_or(c)).collect();
+    let explicit_pass = ["password:", "pass:", "mật khẩu:", "mk:"]
         .iter()
         .find_map(|tag| {
             lower.find(tag).map(|idx| {

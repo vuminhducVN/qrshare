@@ -3,7 +3,7 @@
 > QR Share is a free, open-source (MIT) Windows app for moving files between a phone (iPhone or Android) and a Windows PC by scanning a QR code. Nothing is installed on the phone: it opens a page in the phone browser to download files from the PC or upload files to it.
 
 Key facts:
-- Platform: Windows 10/11 desktop app, a single 1.7 MB .exe, no installation. Phone side: any modern browser (iOS Safari, Android Chrome).
+- Platform: Windows 10/11 desktop app, a single 6.3 MB .exe, no installation. Phone side: any modern browser (iOS Safari, Android Chrome).
 - Same Wi-Fi mode: direct transfer over the local network at full quality, no file size limit.
 - Anywhere mode: each PC gets a fixed public link like https://abc123.qrshare.site (Cloudflare Tunnel), so a phone on mobile data can connect.
 - Two-way: PC to phone (files and whole folders as .zip) and phone to PC. Resumable downloads, chunked uploads with automatic retry.

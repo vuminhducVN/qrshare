@@ -11,7 +11,7 @@ APP_LD = {
     "@context": "https://schema.org", "@type": "SoftwareApplication",
     "name": "QR Share", "url": BASE + "/", "downloadUrl": BASE + "/QRShare.exe",
     "applicationCategory": "UtilitiesApplication", "operatingSystem": "Windows 10, Windows 11",
-    "softwareVersion": "1.0.0", "fileSize": "1.7MB", "license": "https://opensource.org/licenses/MIT",
+    "softwareVersion": "2.1.3", "fileSize": "6.3 MB", "license": "https://opensource.org/licenses/MIT",
     "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
     "image": BASE + "/og.png", "sameAs": [GH],
     "featureList": ["Transfer files between phone and Windows PC by scanning a QR code",
@@ -74,7 +74,7 @@ GUIDES = [
 <h2>4. Nearby Share / Quick Share của Windows</h2>
 <p>Chạy tốt giữa điện thoại Android và máy tính có Bluetooth, nhưng iPhone không dùng được và phải cài thêm ứng dụng.</p>
 <h2>5. QR Share: quét mã là gửi, không cần cài gì trên điện thoại</h2>
-<p><a href="/">QR Share</a> là app miễn phí cho Windows (1,7 MB, không cần cài đặt). Mở app trên máy tính, quét mã QR bằng camera điện thoại, rồi tải file về hoặc gửi file lên ngay trên trình duyệt. Dùng được cho cả iPhone lẫn Android.</p>
+<p><a href="/">QR Share</a> là app miễn phí cho Windows (6,3 MB, không cần cài đặt). Mở app trên máy tính, quét mã QR bằng camera điện thoại, rồi tải file về hoặc gửi file lên ngay trên trình duyệt. Dùng được cho cả iPhone lẫn Android.</p>
 <ul>
 <li><b>Cùng Wi-Fi:</b> file đi thẳng trong mạng nhà, giữ nguyên chất lượng, không giới hạn dung lượng.</li>
 <li><b>Ngoài mạng:</b> điện thoại dùng 4G hay ở nơi khác vẫn gửi được qua link riêng <i>xxxxxx.qrshare.site</i>.</li>
@@ -134,7 +134,7 @@ GUIDES = [
 <h2>4. Quick Share / Nearby Share</h2>
 <p>Works well between Android and Windows PCs with Bluetooth, but not for iPhone, and needs an app on the PC.</p>
 <h2>5. QR Share: scan a QR code and send</h2>
-<p><a href="/en/">QR Share</a> is a free, open-source Windows app (1.7 MB, no install). Open it on the PC, scan the QR code with your phone camera, and download or upload files right in the phone browser. Works with iPhone and Android.</p>
+<p><a href="/en/">QR Share</a> is a free, open-source Windows app (6.3 MB, no install). Open it on the PC, scan the QR code with your phone camera, and download or upload files right in the phone browser. Works with iPhone and Android.</p>
 <ul>
 <li><b>Same Wi-Fi:</b> files go directly over your local network at full quality, no size limit.</li>
 <li><b>Anywhere:</b> a phone on mobile data can still connect through your PC’s own link <i>xxxxxx.qrshare.site</i>.</li>
@@ -262,7 +262,7 @@ Sitemap: {BASE}/sitemap.xml
 > QR Share is a free, open-source (MIT) Windows app for moving files between a phone (iPhone or Android) and a Windows PC by scanning a QR code. Nothing is installed on the phone: it opens a page in the phone browser to download files from the PC or upload files to it.
 
 Key facts:
-- Platform: Windows 10/11 desktop app, a single 1.7 MB .exe, no installation. Phone side: any modern browser (iOS Safari, Android Chrome).
+- Platform: Windows 10/11 desktop app, a single 6.3 MB .exe, no installation. Phone side: any modern browser (iOS Safari, Android Chrome).
 - Same Wi-Fi mode: direct transfer over the local network at full quality, no file size limit.
 - Anywhere mode: each PC gets a fixed public link like https://abc123.qrshare.site (Cloudflare Tunnel), so a phone on mobile data can connect.
 - Two-way: PC to phone (files and whole folders as .zip) and phone to PC. Resumable downloads, chunked uploads with automatic retry.
