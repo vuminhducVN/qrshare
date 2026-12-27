@@ -44,7 +44,6 @@ pub fn run_main_window(st: S) {
         viewport: egui::ViewportBuilder::default()
             .with_title("QR Share")
             .with_inner_size([960.0, 640.0])
-            .with_min_inner_size([820.0, 580.0])
             .with_decorations(false)
             .with_icon(theme::icon_data()),
         ..Default::default()
@@ -125,7 +124,7 @@ struct UpRow {
 impl QrShareApp {
     fn new(cc: &eframe::CreationContext<'_>, st: S) -> Self {
         theme::install(&cc.egui_ctx);
-        theme::polish_window(theme::window_handle(cc));
+        theme::polish_window(theme::window_handle(cc), (820, 580));
         let en = fs::read_to_string(data_dir().join("lang.txt")).is_ok_and(|s| s.trim() == "en");
         // `QRShare.exe --tab remote` opens straight on the Remote tab (shortcuts, support).
         let remote = std::env::args().any(|a| a == "remote");

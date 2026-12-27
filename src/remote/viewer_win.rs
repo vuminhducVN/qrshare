@@ -70,7 +70,6 @@ pub fn run_viewer_from_stdin() {
         viewport: egui::ViewportBuilder::default()
             .with_title(format_id9(&payload.id9))
             .with_inner_size([1280.0, 768.0])
-            .with_min_inner_size([680.0, 420.0])
             .with_decorations(false)
             .with_icon(theme::icon_data()),
         ..Default::default()
@@ -130,7 +129,7 @@ impl RemoteViewerApp {
     fn new(cc: &eframe::CreationContext<'_>, payload: ViewerLaunchPayload) -> Self {
         theme::install(&cc.egui_ctx);
         let hwnd = theme::window_handle(cc);
-        theme::polish_window(hwnd);
+        theme::polish_window(hwnd, (680, 420));
 
         let en = payload.lang == "en";
         let preset = payload.preset;

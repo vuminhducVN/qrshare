@@ -517,8 +517,8 @@ pub fn window_handle(cc: &eframe::CreationContext<'_>) -> isize {
 }
 
 /// Rounded corners and shadow for our frameless windows (Windows 11; ignored elsewhere).
-pub fn polish_window(hwnd: isize) {
-    native_edges(hwnd);
+pub fn polish_window(hwnd: isize, min: (i32, i32)) {
+    native_edges(hwnd, min);
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE};
     use windows::Win32::UI::Controls::MARGINS;
@@ -590,15 +590,27 @@ pub fn window_bar(ctx: &egui::Context, height: f32, add: impl FnOnce(&mut Ui)) {
 /// Our windows have no system frame, so tell Windows where the edges are. It then does the rest
 /// itself: pointer shapes, resizing, snapping. (Asking the UI library to start a resize hands wrong
 /// coordinates to Windows and the window jumps to its smallest size.)
-fn native_edges(hwnd: isize) {
+fn native_edges(hwnd: isize, min: (i32, i32)) {
     use std::sync::atomic::AtomicIsize;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::WindowsAndMessaging::*;
     static NEXT: AtomicIsize = AtomicIsize::new(0);
+    static MIN_W: AtomicIsize = AtomicIsize::new(0);
+    static MIN_H: AtomicIsize = AtomicIsize::new(0);
 
     unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         let next: WNDPROC = std::mem::transmute(NEXT.load(Ordering::Relaxed));
+        if msg == WM_GETMINMAXINFO {
+            // Smallest size for the monitor the window is on now. The UI library fixes it in pixels
+            // once, which is wrong as soon as the window moves to a monitor with another scale.
+            let r = CallWindowProcW(next, h, msg, w, l);
+            let dpi = GetDpiForWindow(h).max(96) as i32;
+            let info = &mut *(l.0 as *mut MINMAXINFO);
+            info.ptMinTrackSize.x = MIN_W.load(Ordering::Relaxed) as i32 * dpi / 96;
+            info.ptMinTrackSize.y = MIN_H.load(Ordering::Relaxed) as i32 * dpi / 96;
+            return r;
+        }
         if msg == WM_NCHITTEST && !IsZoomed(h).as_bool() {
             let mut r = RECT::default();
             // In full screen the window has no size box and must not be resized by its edges.
@@ -616,6 +628,8 @@ fn native_edges(hwnd: isize) {
     if hwnd != 0 {
         unsafe {
             let h = HWND(hwnd as *mut _);
+            MIN_W.store(min.0 as isize, Ordering::Relaxed);
+            MIN_H.store(min.1 as isize, Ordering::Relaxed);
             NEXT.store(GetWindowLongPtrW(h, GWLP_WNDPROC), Ordering::Relaxed);
             SetWindowLongPtrW(h, GWLP_WNDPROC, proc as *const () as isize);
         }

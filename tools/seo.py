@@ -11,7 +11,7 @@ APP_LD = {
     "@context": "https://schema.org", "@type": "SoftwareApplication",
     "name": "QR Share", "url": BASE + "/", "downloadUrl": BASE + "/QRShare.exe",
     "applicationCategory": "UtilitiesApplication", "operatingSystem": "Windows 10, Windows 11",
-    "softwareVersion": "2.1.3", "fileSize": "6.3 MB", "license": "https://opensource.org/licenses/MIT",
+    "softwareVersion": "2.1.4", "fileSize": "6.3 MB", "license": "https://opensource.org/licenses/MIT",
     "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
     "image": BASE + "/og.png", "sameAs": [GH],
     "featureList": ["Transfer files between phone and Windows PC by scanning a QR code",
