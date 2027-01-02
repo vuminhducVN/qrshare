@@ -750,6 +750,11 @@ impl eframe::App for RemoteViewerApp {
                 "Máy kia đang ở màn hình khoá hoặc hộp xin quyền Admin. Windows chỉ cho bấm trực tiếp trên máy đó.",
                 "The other PC shows its lock screen or an admin prompt. Windows only accepts clicks made on that PC itself.",
             ));
+        } else if live && tel.host_needs_admin {
+            self.banner(ctx, self.tr(
+                "Cửa sổ đang mở bên máy kia chạy quyền Admin nên chuột và phím bị Windows chặn. Bật quyền Admin trong cài đặt QR Share của máy đó.",
+                "The window in front on the other PC runs as administrator, so Windows blocks mouse and keys. Turn on administrator rights in QR Share's settings there.",
+            ));
         } else if live && tel.silent_ms > 3000 {
             self.banner(ctx, self.tr("Mạng đang chập chờn, chờ máy kia phản hồi...", "Unstable network, waiting for the other PC..."));
         }

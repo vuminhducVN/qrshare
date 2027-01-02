@@ -79,6 +79,12 @@ impl ReliableTx {
         self.cv.notify_one();
     }
 
+    /// Messages the peer has not confirmed yet, -1 if it does not confirm at all. For the diagnostic log.
+    #[allow(dead_code)] // only the Android app keeps such a log
+    pub fn unconfirmed(&self) -> i32 {
+        self.inner.lock().map_or(-1, |g| if g.acked { (g.queue.len() + g.flying.len()) as i32 } else { -1 })
+    }
+
     pub fn on_ack(&self, next_expected: u32, seq: u32) {
         if let Ok(mut g) = self.inner.lock() {
             g.flying.remove(&seq);

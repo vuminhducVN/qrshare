@@ -83,6 +83,7 @@ final class InputView extends View {
         final long now = SystemClock.uptimeMillis();
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: {
+                Diag.touches++;
                 if (!hasFocus()) requestFocus();
                 float x = e.getX(), y = e.getY();
                 maxPointers = 1;
@@ -188,6 +189,7 @@ final class InputView extends View {
                 return true;
             }
             case MotionEvent.ACTION_CANCEL: {
+                Diag.cancels++;
                 ui.removeCallbacks(longPress);
                 if (dragging) sink.button(Native.BTN_LEFT, false, curX, curY);
                 dragging = false;

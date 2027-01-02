@@ -590,6 +590,42 @@ pub fn window_bar(ctx: &egui::Context, height: f32, add: impl FnOnce(&mut Ui)) {
 /// Our windows have no system frame, so tell Windows where the edges are. It then does the rest
 /// itself: pointer shapes, resizing, snapping. (Asking the UI library to start a resize hands wrong
 /// coordinates to Windows and the window jumps to its smallest size.)
+/// Files dropped on the window while QR Share runs with administrator rights.
+static DROPPED: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+pub fn take_dropped() -> Vec<std::path::PathBuf> {
+    DROPPED.lock().map(|mut d| std::mem::take(&mut *d)).unwrap_or_default()
+}
+
+/// The modern way of dropping files never reaches a program with more rights than Explorer. The old
+/// message does, once it is allowed through.
+unsafe fn accept_old_style_drops(h: windows::Win32::Foundation::HWND) {
+    use windows::Win32::UI::Shell::DragAcceptFiles;
+    use windows::Win32::UI::WindowsAndMessaging::{ChangeWindowMessageFilterEx, MSGFLT_ALLOW, WM_COPYDATA, WM_DROPFILES};
+    const WM_COPYGLOBALDATA: u32 = 0x49;
+    for m in [WM_DROPFILES, WM_COPYDATA, WM_COPYGLOBALDATA] {
+        let _ = ChangeWindowMessageFilterEx(h, m, MSGFLT_ALLOW, None);
+    }
+    DragAcceptFiles(h, true);
+}
+
+unsafe fn collect_drop(h: windows::Win32::Foundation::HWND, w: windows::Win32::Foundation::WPARAM) {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
+    let drop = HDROP(w.0 as *mut _);
+    let mut files = Vec::new();
+    for i in 0..DragQueryFileW(drop, u32::MAX, None) {
+        let mut name = vec![0u16; DragQueryFileW(drop, i, None) as usize + 1];
+        let n = DragQueryFileW(drop, i, Some(&mut name)) as usize;
+        files.push(std::path::PathBuf::from(std::ffi::OsString::from_wide(&name[..n])));
+    }
+    DragFinish(drop);
+    if let Ok(mut d) = DROPPED.lock() {
+        d.extend(files);
+    }
+    let _ = windows::Win32::Graphics::Gdi::InvalidateRect(h, None, false); // wake the UI up
+}
+
 fn native_edges(hwnd: isize, min: (i32, i32)) {
     use std::sync::atomic::AtomicIsize;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -601,6 +637,10 @@ fn native_edges(hwnd: isize, min: (i32, i32)) {
 
     unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         let next: WNDPROC = std::mem::transmute(NEXT.load(Ordering::Relaxed));
+        if msg == WM_DROPFILES {
+            collect_drop(h, w);
+            return LRESULT(0);
+        }
         if msg == WM_GETMINMAXINFO {
             // Smallest size for the monitor the window is on now. The UI library fixes it in pixels
             // once, which is wrong as soon as the window moves to a monitor with another scale.
@@ -632,6 +672,9 @@ fn native_edges(hwnd: isize, min: (i32, i32)) {
             MIN_H.store(min.1 as isize, Ordering::Relaxed);
             NEXT.store(GetWindowLongPtrW(h, GWLP_WNDPROC), Ordering::Relaxed);
             SetWindowLongPtrW(h, GWLP_WNDPROC, proc as *const () as isize);
+            if crate::is_elevated() {
+                accept_old_style_drops(h);
+            }
         }
     }
 }

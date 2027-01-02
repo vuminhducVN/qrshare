@@ -162,6 +162,56 @@ pub fn secure_desktop_active() -> bool {
     }
 }
 
+/// Integrity level of a process (0x2000 = normal, 0x3000 = administrator), `None` if it may not be read.
+fn integrity(process: windows::Win32::Foundation::HANDLE) -> Option<u32> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::OpenProcessToken;
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+        let mut buf = [0u64; 16];
+        let mut len = 0u32;
+        let got = GetTokenInformation(token, TokenIntegrityLevel, Some(buf.as_mut_ptr().cast()), size_of::<[u64; 16]>() as u32, &mut len);
+        let _ = CloseHandle(token);
+        got.ok()?;
+        let sid = (*buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let last = (*GetSidSubAuthorityCount(sid)).checked_sub(1)?;
+        Some(*GetSidSubAuthority(sid, last as u32))
+    }
+}
+
+fn outranks_us(pid: u32) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let ours = integrity(unsafe { GetCurrentProcess() }).unwrap_or(0x2000);
+    let theirs = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok().and_then(|h| {
+        let level = integrity(h);
+        let _ = unsafe { CloseHandle(h) };
+        level
+    });
+    match theirs {
+        Some(level) => level > ours,
+        // Normal programs may not even look at the token of an administrator's program.
+        None => ours < 0x3000,
+    }
+}
+
+/// Windows silently ignores injected clicks and keys while such a window is in front.
+pub fn foreground_outranks_us() -> bool {
+    // Test runs: blocked while the file named in `QRS_BLOCKED` exists.
+    #[cfg(feature = "devtest")]
+    if let Some(f) = std::env::var_os("QRS_BLOCKED") {
+        return std::path::Path::new(&f).exists();
+    }
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+    pid != 0 && outranks_us(pid)
+}
+
 unsafe impl Send for ScreenCapturer {}
 
 impl ScreenCapturer {
@@ -674,5 +724,22 @@ impl<'a> Drop for FrameReleaseGuard<'a> {
         unsafe {
             let _ = self.0.ReleaseFrame();
         }
+    }
+}
+
+#[cfg(test)]
+mod rank_tests {
+    /// `QRS_PIDS=1,2,3 cargo test rank -- --nocapture --ignored`
+    #[test]
+    #[ignore]
+    fn rank_of_running_programs() {
+        for pid in std::env::var("QRS_PIDS").unwrap_or_default().split(',').filter_map(|p| p.parse().ok()) {
+            println!("{} outranks us: {}", pid, super::outranks_us(pid));
+        }
+    }
+
+    #[test]
+    fn our_own_process_never_outranks_us() {
+        assert!(!super::outranks_us(std::process::id()));
     }
 }

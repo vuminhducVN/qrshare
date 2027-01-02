@@ -1,5 +1,5 @@
 use super::capture::{
-    cursor_shape, enumerate_monitors, monitor_infos, secure_desktop_active, CaptureStatus, MonitorRect, ScreenCapturer,
+    cursor_shape, enumerate_monitors, foreground_outranks_us, monitor_infos, secure_desktop_active, CaptureStatus, MonitorRect, ScreenCapturer,
 };
 use super::color::bgra_to_nv12;
 use super::crypto::{
@@ -770,6 +770,8 @@ fn video_loop(
     let mut last_frame_start = long_ago;
     let mut last_keyframe = long_ago;
     let mut last_info = long_ago;
+    let mut last_rank_check = long_ago;
+    let mut needs_admin = false;
     let mut stats_start = Instant::now();
     let (mut frames_in_sec, mut bytes_in_sec, mut frags_in_sec) = (0u32, 0usize, 0u32);
     let mut idle_since = Instant::now();
@@ -800,10 +802,18 @@ fn video_loop(
             }
         }
 
+        if last_rank_check.elapsed() >= Duration::from_millis(250) {
+            last_rank_check = Instant::now();
+            let now = foreground_outranks_us();
+            if now != needs_admin {
+                needs_admin = now;
+                last_info = long_ago; // tell the viewer right away
+            }
+        }
         // Repeated because it is a single unacknowledged packet.
         if last_info.elapsed() >= Duration::from_secs(2) {
             last_info = Instant::now();
-            send_server_info(ses, host_name, &encoder.name, cfg.monitor_idx, secure_desktop_active());
+            send_server_info(ses, host_name, &encoder.name, cfg.monitor_idx, secure_desktop_active(), needs_admin);
         }
 
         let interval = Duration::from_micros(1_000_000 / cfg.target_fps.max(10) as u64);
@@ -953,7 +963,7 @@ fn update_host_stats(shared: &Arc<Mutex<HostShared>>, session_no: u64, fps: u32,
     }
 }
 
-fn send_server_info(ses: &Session, host_name: &str, encoder_name: &str, active_monitor: i32, blocked: bool) {
+fn send_server_info(ses: &Session, host_name: &str, encoder_name: &str, active_monitor: i32, blocked: bool, needs_admin: bool) {
     let info = ServerInfoMsg {
         host_name: host_name.to_string(),
         encoder_name: encoder_name.to_string(),
@@ -961,6 +971,7 @@ fn send_server_info(ses: &Session, host_name: &str, encoder_name: &str, active_m
         monitors: monitor_infos(),
         caps: HOST_CAPS,
         blocked,
+        needs_admin,
     };
     if let Ok(json) = serde_json::to_string(&info) {
         ses.send(&build_text_msg(OP_SERVER_INFO, &json));

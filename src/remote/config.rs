@@ -30,6 +30,11 @@ pub struct RemoteConfig {
     #[serde(default)]
     pub auto_host: bool,
     #[serde(default)]
+    pub run_as_admin: bool,
+    /// Exe the Task Scheduler entry starts, empty = no entry (see `admin.rs`).
+    #[serde(default)]
+    pub admin_task_exe: String,
+    #[serde(default)]
     pub recent_peers: Vec<RecentPeer>,
 }
 
@@ -76,6 +81,8 @@ impl RemoteConfig {
             default_preset: 0,
             sharpen_text: true,
             auto_host: false,
+            run_as_admin: false,
+            admin_task_exe: String::new(),
             recent_peers: Vec::new(),
         };
         cfg.save();

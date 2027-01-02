@@ -9,6 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+mod admin;
 mod app_ui;
 mod icons;
 mod remote;
@@ -95,7 +96,10 @@ pub(crate) struct RemoteState {
 
 impl RemoteState {
     fn new() -> Self {
-        let cfg = RemoteConfig::load_or_create();
+        let mut cfg = RemoteConfig::load_or_create();
+        if cfg.run_as_admin {
+            admin::keep_task(&mut cfg);
+        }
         let cfg_mtime = RemoteConfig::mtime();
         let password = cfg.active_password();
         let has_fixed = cfg
@@ -242,7 +246,7 @@ fn kill_children_on_exit() {
 /// False if QR Share is already open; its window is brought to the front instead.
 fn become_only_instance() -> bool {
     use windows::core::w;
-    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::Foundation::{GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE};
     #[cfg(feature = "devtest")]
@@ -253,7 +257,12 @@ fn become_only_instance() -> bool {
     for n in 0..wait {
         unsafe {
             let handle = CreateMutexW(None, false, w!("Local\\QRShareMainWindow"));
-            if handle.is_err() || GetLastError() != ERROR_ALREADY_EXISTS {
+            // "Access denied" = the open copy runs with administrator rights and this one does not.
+            let taken = match &handle {
+                Ok(_) => GetLastError() == ERROR_ALREADY_EXISTS,
+                Err(e) => e.code() == ERROR_ACCESS_DENIED.to_hresult(),
+            };
+            if !taken {
                 return true; // the handle stays open until we exit
             }
             if let Ok(h) = handle {
@@ -322,6 +331,10 @@ fn main() {
     // Subprocess mode: launch native GPU H.264 Remote Viewer window from this exact single .exe!
     if std::env::args().any(|a| a == "--remote-viewer") {
         remote::viewer_win::run_viewer_from_stdin();
+        return;
+    }
+
+    if admin::hand_over() {
         return;
     }
 

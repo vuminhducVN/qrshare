@@ -65,6 +65,8 @@ pub struct ViewerTelemetry {
     pub cursor: u8,
     /// The other PC shows its lock screen or a UAC prompt.
     pub host_blocked: bool,
+    /// The window in front over there only listens to administrators.
+    pub host_needs_admin: bool,
     /// Nothing heard for a moment (weak network), the session may still recover.
     pub silent_ms: u32,
 }
@@ -85,6 +87,7 @@ impl Default for ViewerTelemetry {
             status_message: String::new(),
             cursor: CURSOR_IN_VIDEO,
             host_blocked: false,
+            host_needs_admin: false,
             silent_ms: 0,
         }
     }
@@ -597,6 +600,7 @@ impl Worker {
                                 t.active_monitor = info.active_monitor;
                                 t.monitors = info.monitors;
                                 t.host_blocked = info.blocked;
+                                t.host_needs_admin = info.needs_admin;
                             }
                         }
                     }

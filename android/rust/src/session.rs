@@ -238,6 +238,10 @@ impl Session {
         self.send_unreliable(&[OP_CLIPBOARD_CLIENT]);
     }
 
+    pub fn unconfirmed(&self) -> i32 {
+        self.tx.unconfirmed()
+    }
+
     pub fn request_keyframe(&self) {
         self.send_unreliable(&build_request_keyframe(0));
     }

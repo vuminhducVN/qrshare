@@ -48,6 +48,8 @@ public final class Native {
     public static native void pushClipboard(long h, String text);
     public static native void pullClipboard(long h);
     public static native void requestKeyframe(long h);
+    /** Clicks and keys the PC has not confirmed yet, -1 if unknown. */
+    public static native int unconfirmed(long h);
     /** Returns "id9\npassword" (either part may be empty). */
     public static native String parseCredentials(String raw);
 }

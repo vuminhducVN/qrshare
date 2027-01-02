@@ -168,6 +168,13 @@ pub extern "system" fn Java_site_qrshare_remote_Native_requestKeyframe(_env: JNI
     with_session(h, |s| s.request_keyframe());
 }
 
+#[no_mangle]
+pub extern "system" fn Java_site_qrshare_remote_Native_unconfirmed(_env: JNIEnv, _cls: JClass, h: jlong) -> jint {
+    let mut n = -1;
+    with_session(h, |s| n = s.unconfirmed());
+    n
+}
+
 /// Parses "QR Share Remote ID: 362 099 574 | Pass: 135249" style text -> "id9\npass" (either may be empty).
 #[no_mangle]
 pub extern "system" fn Java_site_qrshare_remote_Native_parseCredentials<'a>(

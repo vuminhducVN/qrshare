@@ -10,6 +10,13 @@ final class Viewport {
     float zoom = 1f, panX = 0f, panY = 0f;
     static final float MAX_ZOOM = 5f;
 
+    /** While the keyboard is open only a strip of the screen is left, so it shows the place being typed at. */
+    boolean typing;
+    /** Share of the PC's width that fits across that strip; pinching changes it. */
+    float typeShare = 0.65f;
+    static final float MIN_SHARE = 0.12f;
+    private float keptZoom = 1f, keptPanX, keptPanY;
+
     private final RectF rect = new RectF();
 
     RectF rect() {
@@ -34,8 +41,10 @@ final class Viewport {
         RectF r = rect();
         float u = (fx - r.left) / Math.max(1f, r.width());
         float v = (fy - r.top) / Math.max(1f, r.height());
-        float nz = Math.max(1f, Math.min(MAX_ZOOM, zoom * factor));
         float fit = Math.min(viewW / (float) videoW, viewH / (float) videoH);
+        float fill = viewW / (videoW * fit); // zoom at which the picture is exactly as wide as the view
+        float nz = Math.max(1f, Math.min(typing ? Math.max(1f, fill / MIN_SHARE) : MAX_ZOOM, zoom * factor));
+        if (typing) typeShare = fill / nz;
         float w = videoW * fit * nz;
         float h = videoH * fit * nz;
         float left = fx - u * w;
@@ -52,6 +61,33 @@ final class Viewport {
         rect();
     }
 
+    void startTyping(float cx, float cy) {
+        if (!typing) {
+            typing = true;
+            keptZoom = zoom;
+            keptPanX = panX;
+            keptPanY = panY;
+        }
+        centerTyping(cx, cy);
+    }
+
+    /** Applies `typeShare` to the current size of the view, with the PC's pointer in the middle. */
+    void centerTyping(float cx, float cy) {
+        float fit = Math.min(viewW / (float) videoW, viewH / (float) videoH);
+        zoom = Math.max(1f, viewW / (videoW * fit * Math.max(MIN_SHARE, typeShare)));
+        panX = (0.5f - cx) * videoW * fit * zoom;
+        panY = (0.5f - cy) * videoH * fit * zoom;
+        rect();
+    }
+
+    void stopTyping() {
+        if (!typing) return;
+        typing = false;
+        zoom = keptZoom;
+        panX = keptPanX;
+        panY = keptPanY;
+    }
+
     void reset() {
         zoom = 1f;
         panX = panY = 0f;
@@ -63,7 +99,8 @@ final class Viewport {
         RectF r = rect();
         float px = r.left + cx * r.width();
         float py = r.top + cy * r.height();
-        float mx = viewW * 0.12f, my = viewH * 0.12f;
+        // The strip above the keyboard is low: keep a line or two visible on both sides of the pointer.
+        float mx = viewW * 0.12f, my = viewH * (typing ? 0.3f : 0.12f);
         if (px < mx) panX += mx - px;
         else if (px > viewW - mx) panX -= px - (viewW - mx);
         if (py < my) panY += my - py;

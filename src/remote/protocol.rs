@@ -111,6 +111,9 @@ pub struct ServerInfoMsg {
     /// The host shows its lock screen or a UAC prompt, which can only be clicked on the spot.
     #[serde(default)]
     pub blocked: bool,
+    /// The window in front runs with more rights than QR Share: Windows drops all clicks and keys.
+    #[serde(default)]
+    pub needs_admin: bool,
 }
 
 #[derive(Debug, Clone, Copy)]

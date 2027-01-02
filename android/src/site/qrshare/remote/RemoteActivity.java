@@ -79,13 +79,17 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
     private TextView statusText, statsText;
     private Button retryBtn, backBtn;
     private LinearLayout toolbar;
-    private HorizontalScrollView toolbarScroll, keysScroll;
+    private HorizontalScrollView toolbarScroll;
+    private LinearLayout keyBar, moreKeys;
+    private TextView moreBtn;
     private TextView handleBtn, kbFab;
     private Button modeBtn;
     private View help;
 
     private boolean keyboardOn;
     private int imeHeight;
+    /** Width taken by the navigation bar on either side; it comes back whenever the keyboard opens. */
+    private int navLeft, navRight;
     private long lastBack;
     private WifiManager.MulticastLock mlock;
 
@@ -96,13 +100,16 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
     private boolean networkChanged, online = true;
     private Network network;
     private ConnectivityManager.NetworkCallback networkCallback;
-    private TextView weakBar;
+    private TextView weakBar, blockBar;
     private final Runnable retryNow = this::connect;
 
     // sticky modifiers from the key bar: 0 off, 1 armed (next key), 2 locked
     private final int[] modVk = {KeyMap.VK_LCONTROL, KeyMap.VK_LMENU, KeyMap.VK_LSHIFT, KeyMap.VK_LWIN};
     private final int[] modState = new int[4];
     private final TextView[] modViews = new TextView[4];
+
+    private static final int BAR_DP = 40;
+    private static final int KEY = 0xFF3A3D45, KEY_MOD = 0xFF2B3F5E, KEY_EDIT = 0xFF2C4A3C, KEY_HIDE = 0xFF5B3A2C, KEY_ON = 0xFF0A84FF;
 
     private SharedPreferences prefs;
 
@@ -115,7 +122,9 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        Diag.open(this);
         prefs = getSharedPreferences("qrshare", MODE_PRIVATE);
+        vp.typeShare = prefs.getFloat("typeShare", vp.typeShare);
         id9 = getIntent().getStringExtra(EXTRA_ID);
         pass = getIntent().getStringExtra(EXTRA_PASS);
         server = getIntent().getStringExtra(EXTRA_SERVER);
@@ -167,6 +176,7 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
     @Override
     protected void onDestroy() {
         destroyed = true;
+        Diag.log("closed");
         ui.removeCallbacks(retryNow);
         if (networkCallback != null) try {
             ((ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).unregisterNetworkCallback(networkCallback);
@@ -187,6 +197,11 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
     public void onBackPressed() {
         if (help != null) {
             dismissHelp();
+            return;
+        }
+        if (moreKeys.getVisibility() == View.VISIBLE) {
+            showMoreKeys(false);
+            layoutForKeyboard();
             return;
         }
         if (keyboardOn) {
@@ -244,6 +259,7 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
     @Override
     public void onStatus(final int state, final String msg) {
         lastStatus = state + ":" + msg;
+        Diag.log("status " + lastStatus);
         ui.post(() -> {
             if (destroyed) return;
             if (state == Native.STATE_CONNECTING) {
@@ -264,11 +280,13 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
         ui.post(() -> {
             if (destroyed) return;
             connected = true;
+            Diag.log("connected " + link + (local ? " same network" : " internet"));
             boolean again = everConnected;
             everConnected = true;
             hostName = host == null ? "" : host;
             linkLabel = link == null ? "" : link;
             showOverlay(false, "", false);
+            layoutForKeyboard();
             saveRecent();
             if (!again) Toast.makeText(this, L.t("Đã kết nối ", "Connected to ") + hostName + " • " + linkLabel, Toast.LENGTH_SHORT).show();
         });
@@ -286,6 +304,11 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
                 JSONObject o = new JSONObject(json);
                 hostName = o.optString("host_name", hostName);
                 activeMonitor = o.optInt("active_monitor", 0);
+                showBlocked(o.optBoolean("blocked") ? L.t("Máy tính đang ở màn hình khoá hoặc hộp xin quyền Admin, chỉ bấm được trực tiếp trên máy đó.",
+                        "The PC shows its lock screen or an admin prompt, which can only be clicked on the PC itself.")
+                        : o.optBoolean("needs_admin") ? L.t("Chuột và phím đang bị Windows chặn vì cửa sổ này chạy quyền Admin. Bật quyền Admin trong cài đặt QR Share trên máy tính.",
+                        "Windows blocks mouse and keys because this window runs as administrator. Turn on administrator rights in QR Share's settings on the PC.")
+                        : null);
                 JSONArray arr = o.optJSONArray("monitors");
                 monitorNames.clear();
                 monitorIdx.clear();
@@ -304,6 +327,15 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
         });
     }
 
+    /** Says why the PC ignores the mouse, null = it does not. */
+    private void showBlocked(String why) {
+        boolean show = why != null;
+        if (show == (blockBar.getVisibility() == View.VISIBLE) && (!show || why.contentEquals(blockBar.getText()))) return;
+        Diag.log(show ? "PC blocks input" : "PC accepts input again");
+        if (show) blockBar.setText(why);
+        blockBar.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
     @Override
     public void onClipboard(final String text) {
         ui.post(() -> {
@@ -316,7 +348,12 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
     @Override
     public void onStats(final int fps, final int kbps, final int ping) {
         lastStats = fps + "fps " + kbps + "kbps " + ping + "ms";
-        ui.post(() -> checkLine(kbps));
+        ui.post(() -> {
+            long h = handle;
+            if (!destroyed && h != 0) Diag.tick(lastStats + " " + linkLabel + (connected ? "" : " NOT CONNECTED")
+                    + (keyboardOn ? " keyboard" : "") + (input.touchpad ? "" : " direct"), kbps, Native.unconfirmed(h));
+            checkLine(kbps);
+        });
         ui.post(() -> statsText.setText(fps + " fps · " + ping + " ms · " + String.format(java.util.Locale.US, "%.1f", kbps / 1000f) + " Mbps · " + linkLabel));
     }
 
@@ -362,11 +399,13 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
         networkCallback = new ConnectivityManager.NetworkCallback() {
             @Override
             public void onLost(Network n) {
+                Diag.log("network lost");
                 ui.post(() -> online = false);
             }
 
             @Override
             public void onAvailable(final Network n) {
+                Diag.log("network " + n);
                 ui.post(() -> {
                     online = true;
                     networkChanged = network != null && !network.equals(n);
@@ -413,6 +452,7 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
             if (vp.videoW != w || vp.videoH != h) {
                 vp.videoW = w;
                 vp.videoH = h;
+                if (vp.typing) vp.centerTyping(input.curX, input.curY);
                 applyViewport();
             }
         });
@@ -477,19 +517,28 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
     @Override
     public void move(float nx, float ny) {
         long h = handle;
-        if (h != 0 && connected) Native.mouseMove(h, norm(nx), norm(ny));
+        if (h != 0 && connected) {
+            Diag.moves++;
+            Native.mouseMove(h, norm(nx), norm(ny));
+        }
     }
 
     @Override
     public void button(int btn, boolean down, float nx, float ny) {
         long h = handle;
-        if (h != 0 && connected) Native.mouseButton(h, btn, down, norm(nx), norm(ny));
+        if (h != 0 && connected) {
+            Diag.clicks++;
+            Native.mouseButton(h, btn, down, norm(nx), norm(ny));
+        }
     }
 
     @Override
     public void wheel(int dx, int dy) {
         long h = handle;
-        if (h != 0 && connected) Native.mouseWheel(h, dx, dy);
+        if (h != 0 && connected) {
+            Diag.wheels++;
+            Native.mouseWheel(h, dx, dy);
+        }
     }
 
     @Override
@@ -499,7 +548,10 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
 
     private void sendKey(int vk, boolean up) {
         long h = handle;
-        if (h != 0 && connected) Native.key(h, vk, up, KeyMap.extended(vk));
+        if (h != 0 && connected) {
+            Diag.keys++;
+            Native.key(h, vk, up, KeyMap.extended(vk));
+        }
     }
 
     @Override
@@ -664,6 +716,18 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
         FrameLayout.LayoutParams wb = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         wb.bottomMargin = dp(28);
 
+        // --- "the PC ignores the mouse" note; touches go through it
+        blockBar = new TextView(this);
+        blockBar.setTextColor(Color.WHITE);
+        blockBar.setTextSize(13);
+        blockBar.setGravity(Gravity.CENTER);
+        blockBar.setMaxWidth(dp(440));
+        blockBar.setBackground(pill(0xE6B3261E, 14));
+        blockBar.setPadding(dp(14), dp(8), dp(14), dp(8));
+        blockBar.setVisibility(View.GONE);
+        FrameLayout.LayoutParams bb = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        bb.bottomMargin = dp(76);
+
         // --- connecting / error overlay
         overlay = new LinearLayout(this);
         overlay.setOrientation(LinearLayout.VERTICAL);
@@ -694,6 +758,7 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
         row.addView(retryBtn, rp);
         overlay.addView(row);
         root.addView(weakBar, wb);
+        root.addView(blockBar, bb);
         root.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
 
         // --- top handle + toolbar
@@ -733,23 +798,31 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
         fp.bottomMargin = dp(14);
         root.addView(kbFab, fp);
 
-        // --- extra keys bar
-        keysScroll = new HorizontalScrollView(this);
-        keysScroll.setHorizontalScrollBarEnabled(false);
-        keysScroll.setBackgroundColor(0xF01C1C1E);
-        LinearLayout keys = new LinearLayout(this);
-        keys.setOrientation(LinearLayout.HORIZONTAL);
-        keys.setPadding(dp(4), dp(4), dp(4), dp(4));
-        keysScroll.addView(keys);
-        buildKeys(keys);
-        keysScroll.setVisibility(View.GONE);
-        root.addView(keysScroll, new FrameLayout.LayoutParams(-1, dp(48), Gravity.BOTTOM));
+        // --- keys above the phone's keyboard: one row that always fits, the rest behind "More"
+        moreKeys = new LinearLayout(this);
+        moreKeys.setOrientation(LinearLayout.VERTICAL);
+        moreKeys.setBackgroundColor(0xF017181C);
+        moreKeys.setClickable(true);
+        keyBar = keyRow();
+        keyBar.setBackgroundColor(0xFF17181C);
+        keyBar.setClickable(true);
+        buildKeys();
+        moreKeys.setVisibility(View.GONE);
+        keyBar.setVisibility(View.GONE);
+        root.addView(moreKeys, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        root.addView(keyBar, new FrameLayout.LayoutParams(-1, dp(BAR_DP), Gravity.BOTTOM));
 
         // --- keyboard height tracking (API 30+ insets, older: visible frame)
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
                 int ime = insets.getInsets(WindowInsets.Type.ime()).bottom;
-                onImeHeight(ime);
+                // "IgnoringVisibility": we asked for a hidden bar, but the system shows it with the keyboard.
+                android.graphics.Insets nav = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars());
+                boolean turned = nav.left != navLeft || nav.right != navRight;
+                navLeft = nav.left;
+                navRight = nav.right;
+                if (ime != imeHeight) onImeHeight(ime);
+                else if (turned) layoutForKeyboard();
             }
             return insets;
         });
@@ -918,26 +991,33 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
         if (h != 0) Native.config(h, activeMonitor, L.width(preset), p[1], p[2]);
     }
 
-    // --- extra keys bar
-    private TextView keyView(LinearLayout parent, String label, int widthDp) {
+    // --- keys above the keyboard
+    private LinearLayout keyRow() {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setPadding(dp(3), dp(4), dp(3), dp(4));
+        return r;
+    }
+
+    private TextView keyView(LinearLayout parent, String label, int color) {
         TextView t = new TextView(this);
         t.setText(label);
         t.setTextColor(Color.WHITE);
-        t.setTextSize(14);
         t.setTypeface(Typeface.DEFAULT_BOLD);
         t.setGravity(Gravity.CENTER);
-        t.setBackground(pill(0xFF3A3A3C, 8));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(widthDp > 0 ? dp(widthDp) : -2, -1);
-        lp.rightMargin = dp(4);
-        t.setPadding(dp(10), 0, dp(10), 0);
-        t.setMinWidth(dp(42));
+        t.setMaxLines(1);
+        t.setAutoSizeTextTypeUniformWithConfiguration(8, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        t.setBackground(pill(color, 7));
+        t.setPadding(dp(3), 0, dp(3), 0);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1f);
+        lp.setMargins(dp(2), 0, dp(2), 0);
         parent.addView(t, lp);
         return t;
     }
 
     /** Key with auto-repeat while held (arrows, backspace...). */
     private void repeatKey(LinearLayout parent, String label, final int vk) {
-        TextView t = keyView(parent, label, 0);
+        TextView t = keyView(parent, label, KEY);
         final Runnable[] rep = new Runnable[1];
         t.setOnTouchListener((v, e) -> {
             switch (e.getActionMasked()) {
@@ -970,77 +1050,83 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
         sendKey(vk, true);
     }
 
-    private void simpleKey(LinearLayout parent, String label, View.OnClickListener l) {
-        TextView t = keyView(parent, label, 0);
+    private TextView simpleKey(LinearLayout parent, String label, int color, View.OnClickListener l) {
+        TextView t = keyView(parent, label, color);
         t.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
             l.onClick(v);
         });
+        return t;
     }
 
-    private void separator(LinearLayout parent) {
-        View s = new View(this);
-        s.setBackgroundColor(0xFF48484A);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(1), -1);
-        lp.setMargins(dp(4), dp(6), dp(8), dp(6));
-        parent.addView(s, lp);
-    }
-
-    private void buildKeys(LinearLayout k) {
-        simpleKey(k, "⌄", v -> setKeyboard(false));
-        separator(k);
+    private void buildKeys() {
+        final int C = KeyMap.VK_LCONTROL, A = KeyMap.VK_LMENU, S = KeyMap.VK_LSHIFT, W = KeyMap.VK_LWIN;
+        LinearLayout k = keyBar;
+        simpleKey(k, L.t("▾ Ẩn", "▾ Hide"), KEY_HIDE, v -> setKeyboard(false));
         String[] modNames = {"Ctrl", "Alt", "Shift", "Win"};
         for (int i = 0; i < 4; i++) {
             final int idx = i;
-            TextView t = keyView(k, modNames[i], 0);
-            modViews[i] = t;
-            t.setOnClickListener(v -> {
-                v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            modViews[i] = simpleKey(k, modNames[i], KEY_MOD, v -> {
                 modState[idx] = (modState[idx] + 1) % 3; // off -> armed -> locked -> off
                 refreshMods();
             });
         }
-        separator(k);
-        simpleKey(k, "Esc", v -> tapKey(KeyMap.VK_ESCAPE));
-        simpleKey(k, "Tab", v -> tapKey(KeyMap.VK_TAB));
+        simpleKey(k, "Esc", KEY, v -> tapKey(KeyMap.VK_ESCAPE));
+        simpleKey(k, "Tab", KEY, v -> tapKey(KeyMap.VK_TAB));
         repeatKey(k, "←", KeyMap.VK_LEFT);
         repeatKey(k, "↑", KeyMap.VK_UP);
         repeatKey(k, "↓", KeyMap.VK_DOWN);
         repeatKey(k, "→", KeyMap.VK_RIGHT);
-        repeatKey(k, "⌫", KeyMap.VK_BACK);
-        repeatKey(k, "Del", KeyMap.VK_DELETE);
-        simpleKey(k, "Enter", v -> tapKey(KeyMap.VK_RETURN));
-        simpleKey(k, "Home", v -> tapKey(KeyMap.VK_HOME));
-        simpleKey(k, "End", v -> tapKey(KeyMap.VK_END));
-        repeatKey(k, "PgUp", KeyMap.VK_PRIOR);
-        repeatKey(k, "PgDn", KeyMap.VK_NEXT);
-        separator(k);
-        final int C = KeyMap.VK_LCONTROL, A = KeyMap.VK_LMENU, S = KeyMap.VK_LSHIFT, W = KeyMap.VK_LWIN;
-        simpleKey(k, "Ctrl+C", v -> combo(C, 'C'));
-        simpleKey(k, "Ctrl+V", v -> combo(C, 'V'));
-        simpleKey(k, "Ctrl+X", v -> combo(C, 'X'));
-        simpleKey(k, "Ctrl+Z", v -> combo(C, 'Z'));
-        simpleKey(k, "Ctrl+A", v -> combo(C, 'A'));
-        simpleKey(k, "Ctrl+S", v -> combo(C, 'S'));
-        simpleKey(k, "Alt+Tab", v -> combo(A, KeyMap.VK_TAB));
-        simpleKey(k, "Alt+F4", v -> combo(A, KeyMap.VK_F1 + 3));
-        simpleKey(k, "Win+D", v -> combo(W, 'D'));
-        simpleKey(k, "Win+E", v -> combo(W, 'E'));
-        simpleKey(k, "Ctrl+Shift+Esc", v -> combo(C, S, KeyMap.VK_ESCAPE));
-        simpleKey(k, "PrtSc", v -> tapKey(KeyMap.VK_SNAPSHOT));
-        separator(k);
+        simpleKey(k, "Copy", KEY_EDIT, v -> combo(C, 'C'));
+        simpleKey(k, L.t("Dán", "Paste"), KEY_EDIT, v -> combo(C, 'V'));
+        moreBtn = simpleKey(k, L.t("Thêm…", "More…"), KEY, v -> {
+            showMoreKeys(moreKeys.getVisibility() != View.VISIBLE);
+            layoutForKeyboard();
+        });
+
+        LinearLayout r1 = keyRow(), r2 = keyRow();
+        moreKeys.addView(r1, new LinearLayout.LayoutParams(-1, dp(BAR_DP)));
+        moreKeys.addView(r2, new LinearLayout.LayoutParams(-1, dp(BAR_DP)));
+        // The ••• handle would cover the text in the low strip, so the toolbar opens from here.
+        simpleKey(r1, L.t("Công cụ", "Tools"), KEY_HIDE, v -> {
+            showMoreKeys(false);
+            layoutForKeyboard();
+            showToolbar(toolbarScroll.getVisibility() != View.VISIBLE);
+        });
+        simpleKey(r1, "Enter", KEY, v -> tapKey(KeyMap.VK_RETURN));
+        repeatKey(r1, "⌫", KeyMap.VK_BACK);
+        repeatKey(r1, "Del", KeyMap.VK_DELETE);
+        simpleKey(r1, "Home", KEY, v -> tapKey(KeyMap.VK_HOME));
+        simpleKey(r1, "End", KEY, v -> tapKey(KeyMap.VK_END));
+        repeatKey(r1, "PgUp", KeyMap.VK_PRIOR);
+        repeatKey(r1, "PgDn", KeyMap.VK_NEXT);
+        simpleKey(r1, L.t("Cắt", "Cut"), KEY_EDIT, v -> combo(C, 'X'));
+        simpleKey(r1, L.t("Hoàn tác", "Undo"), KEY_EDIT, v -> combo(C, 'Z'));
+        simpleKey(r1, L.t("Chọn hết", "Select all"), KEY_EDIT, v -> combo(C, 'A'));
+        simpleKey(r1, L.t("Lưu", "Save"), KEY_EDIT, v -> combo(C, 'S'));
+        simpleKey(r1, "Alt+Tab", KEY, v -> combo(A, KeyMap.VK_TAB));
+        simpleKey(r1, "Alt+F4", KEY, v -> combo(A, KeyMap.VK_F1 + 3));
+        simpleKey(r1, "PrtSc", KEY, v -> tapKey(KeyMap.VK_SNAPSHOT));
         for (int i = 0; i < 12; i++) {
             final int vk = KeyMap.VK_F1 + i;
-            simpleKey(k, "F" + (i + 1), v -> tapKey(vk));
+            simpleKey(r2, "F" + (i + 1), KEY, v -> tapKey(vk));
         }
+        simpleKey(r2, "Win+D", KEY, v -> combo(W, 'D'));
+        simpleKey(r2, "Win+E", KEY, v -> combo(W, 'E'));
+        simpleKey(r2, "Task Mgr", KEY, v -> combo(C, S, KeyMap.VK_ESCAPE));
+    }
+
+    private void showMoreKeys(boolean show) {
+        moreKeys.setVisibility(show ? View.VISIBLE : View.GONE);
+        moreBtn.setBackground(pill(show ? KEY_ON : KEY, 7));
     }
 
     private void refreshMods() {
         for (int i = 0; i < 4; i++) {
             TextView t = modViews[i];
             if (t == null) continue;
-            int c = modState[i] == 0 ? 0xFF3A3A3C : modState[i] == 1 ? 0xFF0A84FF : 0xFF0040DD;
-            t.setBackground(pill(c, 8));
+            int c = modState[i] == 0 ? KEY_MOD : modState[i] == 1 ? KEY_ON : 0xFF0040DD;
+            t.setBackground(pill(c, 7));
             String base = i == 0 ? "Ctrl" : i == 1 ? "Alt" : i == 2 ? "Shift" : "Win";
             t.setText(modState[i] == 2 ? base + " 🔒" : base);
         }
@@ -1056,13 +1142,13 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
         retryBtn.setVisibility(error ? View.VISIBLE : View.GONE);
         backBtn.setText(error ? L.t("Quay lại", "Back") : L.t("Huỷ", "Cancel"));
         kbFab.setVisibility(show ? View.GONE : View.VISIBLE);
-        handleBtn.setVisibility(show ? View.GONE : View.VISIBLE);
         if (show) showToolbar(false);
+        else showHandle();
     }
 
     private void showToolbar(boolean show) {
         toolbarScroll.setVisibility(show ? View.VISIBLE : View.GONE);
-        handleBtn.setVisibility(show || overlay.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+        showHandle();
         if (show) {
             // tap outside closes it
             input.setOnFocusChangeListener(null);
@@ -1101,27 +1187,72 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
         layoutForKeyboard();
     }
 
+    private static void margins(View v, int left, int right, int bottom) {
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();
+        if (lp.leftMargin == left && lp.rightMargin == right && lp.bottomMargin == bottom) return;
+        lp.leftMargin = left;
+        lp.rightMargin = right;
+        lp.bottomMargin = bottom;
+        v.setLayoutParams(lp);
+    }
+
     private void layoutForKeyboard() {
         boolean bar = keyboardOn || imeHeight > 0;
-        keysScroll.setVisibility(bar && connected ? View.VISIBLE : View.GONE);
-        FrameLayout.LayoutParams kp = (FrameLayout.LayoutParams) keysScroll.getLayoutParams();
-        kp.bottomMargin = imeHeight;
-        keysScroll.setLayoutParams(kp);
-        FrameLayout.LayoutParams fp = (FrameLayout.LayoutParams) kbFab.getLayoutParams();
-        fp.bottomMargin = bar ? imeHeight + dp(48) + dp(10) : dp(14);
-        kbFab.setLayoutParams(fp);
+        // The navigation bar comes back together with the keyboard, on the left or on the right
+        // depending on how the phone is held: nothing may end up underneath it.
+        int l = bar ? navLeft : 0, r = bar ? navRight : 0;
+        int above = bar ? imeHeight + dp(BAR_DP) : 0;
+        keyBar.setVisibility(bar && connected ? View.VISIBLE : View.GONE);
+        keyBar.setPadding(l + dp(3), dp(4), r + dp(3), dp(4));
+        margins(keyBar, 0, 0, imeHeight);
+        if (!bar) showMoreKeys(false);
+        moreKeys.setPadding(l, 0, r, 0);
+        margins(moreKeys, 0, 0, above);
+        // Small phones with a tall keyboard have less room than two full rows need.
+        int rowH = root.getHeight() > 0 ? Math.min(dp(BAR_DP), (root.getHeight() - above) / 2) : dp(BAR_DP);
+        for (int i = 0; i < moreKeys.getChildCount(); i++) {
+            View row = moreKeys.getChildAt(i);
+            if (row.getLayoutParams().height != rowH) {
+                row.getLayoutParams().height = rowH;
+                row.requestLayout();
+            }
+        }
+        toolbarScroll.setPadding(l, 0, r, 0);
         kbFab.setVisibility(bar || overlay.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
-        FrameLayout.LayoutParams vp2 = (FrameLayout.LayoutParams) videoBox.getLayoutParams();
-        vp2.bottomMargin = bar ? imeHeight + dp(48) : 0;
-        videoBox.setLayoutParams(vp2);
+        showHandle();
+        ((FrameLayout.LayoutParams) weakBar.getLayoutParams()).bottomMargin = above + dp(bar ? 8 : 28);
+        ((FrameLayout.LayoutParams) blockBar.getLayoutParams()).bottomMargin = above + dp(bar ? 8 : 76);
+        // "Reconnecting..." belongs above the keyboard, not behind it.
+        margins(overlay, 0, 0, above);
+        overlay.setPadding(dp(32), dp(bar ? 2 : 24), dp(32), dp(bar ? 2 : 24));
+        statusText.setPadding(0, dp(bar ? 4 : 16), 0, dp(bar ? 4 : 16));
+        // Also above the extra rows, so that the line being typed is never covered.
+        margins(videoBox, l, r, above + (moreKeys.getVisibility() == View.VISIBLE ? 2 * rowH : 0));
+        if (bar != vp.typing) {
+            if (bar) {
+                vp.startTyping(input.curX, input.curY);
+            } else {
+                vp.stopTyping();
+                prefs.edit().putFloat("typeShare", vp.typeShare).apply();
+            }
+            // Drawn by applyViewport() once videoBox has its new size (the key bar always changes it).
+        }
+    }
+
+    private void showHandle() {
+        boolean hide = toolbarScroll.getVisibility() == View.VISIBLE || overlay.getVisibility() == View.VISIBLE
+                || keyBar.getVisibility() == View.VISIBLE;
+        handleBtn.setVisibility(hide ? View.GONE : View.VISIBLE);
     }
 
     private void applyViewport() {
         int w = texture.getWidth(), h = texture.getHeight();
         if (w <= 0 || h <= 0) return;
+        boolean resized = vp.viewW != w || vp.viewH != h;
         vp.viewW = w;
         vp.viewH = h;
-        if (input.touchpad) vp.follow(input.curX, input.curY);
+        if (vp.typing && resized) vp.centerTyping(input.curX, input.curY);
+        else if (input.touchpad) vp.follow(input.curX, input.curY);
         texture.setTransform(vp.matrix(matrix));
         texture.invalidate();
     }
@@ -1152,7 +1283,8 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
                         + "•  Kéo 2 ngón: cuộn   •  Chụm/mở 2 ngón: phóng to\n"
                         + "•  Chạm 3 ngón: bật/tắt bàn phím\n\n"
                         + "👆 Chạm trực tiếp: chạm đâu click đó, kéo 1 ngón = kéo thả.\n"
-                        + "⌨ Bàn phím có hàng phím phụ: Ctrl/Alt/Shift/Win bấm 1 lần = giữ cho phím kế tiếp, bấm 2 lần = khoá.\n"
+                        + "⌨ Mở bàn phím: hình tự phóng to quanh con chuột, chụm/mở 2 ngón để chỉnh cỡ. Nút Thêm… có F1–F12 và Công cụ.\n"
+                        + "Ctrl/Alt/Shift/Win bấm 1 lần = giữ cho phím kế tiếp, bấm 2 lần = khoá.\n"
                         + "🖱⌨ Cắm/ghép chuột + bàn phím thật (Bluetooth/OTG) là dùng như ngồi trước máy tính.\n"
                         + "•••  ở mép trên: mở thanh công cụ (đổi chế độ, màn hình, chất lượng, ngắt).",
                 "🖱 Touchpad (default)\n"
@@ -1162,7 +1294,8 @@ public class RemoteActivity extends Activity implements Native.Listener, InputVi
                         + "•  Two-finger drag: scroll   •  Pinch: zoom\n"
                         + "•  Three-finger tap: toggle keyboard\n\n"
                         + "👆 Direct touch: tap where you click, drag = drag & drop.\n"
-                        + "⌨ The keyboard has an extra key row: Ctrl/Alt/Shift/Win tap once = hold for the next key, twice = lock.\n"
+                        + "⌨ With the keyboard open the picture zooms in around the pointer; pinch to resize. More… has F1–F12 and Tools.\n"
+                        + "Ctrl/Alt/Shift/Win: tap once = hold for the next key, twice = lock.\n"
                         + "🖱⌨ Plug in / pair a real mouse + keyboard (Bluetooth/OTG) and use it like sitting at the PC.\n"
                         + "•••  at the top: toolbar (mode, screens, quality, disconnect)."));
         box.addView(body);

@@ -45,6 +45,8 @@ pub fn run_main_window(st: S) {
             .with_title("QR Share")
             .with_inner_size([960.0, 640.0])
             .with_decorations(false)
+            // Windows does not let Explorer drop files this way on a program with more rights, see `theme`.
+            .with_drag_and_drop(!crate::is_elevated())
             .with_icon(theme::icon_data()),
         ..Default::default()
     };
@@ -62,6 +64,7 @@ struct SettingsForm {
     fixed_pass: String,
     show_pass: bool,
     auto_host: bool,
+    run_as_admin: bool,
     advanced: bool,
     server_url: String,
     udp_port: String,
@@ -368,6 +371,7 @@ impl eframe::App for QrShareApp {
 
         let dropping = ctx.input(|i| !i.raw.hovered_files.is_empty());
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        let dropped = if dropped.is_empty() { theme::take_dropped() } else { dropped };
         if !dropped.is_empty() {
             add_paths(&self.st, dropped);
             self.tab = Tab::Send;
@@ -1102,6 +1106,7 @@ impl QrShareApp {
             fixed_pass: fixed,
             show_pass: false,
             auto_host: c.auto_host,
+            run_as_admin: c.run_as_admin,
             advanced: !c.custom_server_url.is_empty() || c.host_udp_port != 0,
             server_url: c.custom_server_url.clone(),
             udp_port: if c.host_udp_port == 0 { String::new() } else { c.host_udp_port.to_string() },
@@ -1147,6 +1152,7 @@ impl QrShareApp {
                     }
                 });
             });
+            theme::toggle_row(ui, &mut f.run_as_admin, tr("Lần nào mở cũng chạy quyền Admin", "Always start with administrator rights"), tr("Windows chỉ hỏi một lần khi bật. Chuột không bị chặn khi gặp cửa sổ quyền Admin.", "Windows asks only once, now. Windows of administrators no longer block the mouse."));
             let chevron = if f.advanced { icons::CHEVRON_UP } else { icons::CHEVRON_DOWN };
             if Btn::new(tr("Nâng cao", "Advanced")).trailing(chevron).kind(Kind::Ghost).height(32.0).show(ui).clicked() {
                 f.advanced = !f.advanced;
@@ -1188,6 +1194,16 @@ impl QrShareApp {
                 self.settings = Some(f);
                 return;
             }
+            let turn_on = {
+                let mut s = self.st.lock().unwrap();
+                let c = &mut s.remote.cfg;
+                let on = f.run_as_admin && !c.run_as_admin;
+                if !f.run_as_admin {
+                    crate::admin::drop_task(c);
+                }
+                c.run_as_admin = f.run_as_admin;
+                on
+            };
             let had_fixed = {
                 let mut s = self.st.lock().unwrap();
                 s.remote.cfg.auto_host = f.auto_host;
@@ -1203,6 +1219,25 @@ impl QrShareApp {
                 let mut s = self.st.lock().unwrap();
                 s.remote.save_cfg();
                 s.remote.push_to_host();
+            }
+            if turn_on && elevated {
+                let ok = crate::admin::keep_task(&mut self.st.lock().unwrap().remote.cfg);
+                if !ok {
+                    self.say(self.tr("Đã lưu, nhưng mỗi lần mở Windows sẽ hỏi quyền Admin", "Saved, but Windows will ask for administrator rights at every start"));
+                    return;
+                }
+            } else if turn_on {
+                // The copy that starts now has the rights to register itself for next time.
+                if restart_as_admin() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else {
+                    let mut s = self.st.lock().unwrap();
+                    s.remote.cfg.run_as_admin = false;
+                    s.remote.save_cfg();
+                    drop(s);
+                    self.say(self.tr("Chưa cấp quyền Admin", "Administrator rights were not granted"));
+                }
+                return;
             }
             self.say(self.tr("Đã lưu", "Saved"));
             return;
